@@ -1,0 +1,1 @@
+"""Catan opening-position teaching tools built on catanatron."""

@@ -1,0 +1,176 @@
+# Headless human-line calibration on GitHub-hosted runners (no browser babysitting).
+# Run: Actions → Calibrate → Run workflow. Download the calibrate-out artifact when done.
+# Resume: re-run with resume=true (pulls the latest calibrate-out artifact from this workflow).
+name: Calibrate
+
+on:
+  workflow_dispatch:
+    inputs:
+      board_json:
+        description: Board export path in the repo
+        required: true
+        default: exports/world_cup_2025_board.json
+        type: string
+      case_id:
+        description: Case id (needed for --resume)
+        required: true
+        default: World cup 2025
+        type: string
+      sim_picks:
+        description: Comma-separated picks to simulate
+        required: true
+        default: "1,8"
+        type: string
+      round1:
+        description: Round-1 games per shortlist corner
+        required: true
+        default: "100"
+        type: string
+      round2:
+        description: Round-2 extra games per finalist
+        required: true
+        default: "400"
+        type: string
+      checkpoint_every:
+        description: Checkpoint every N playouts (0 = off)
+        required: true
+        default: "500"
+        type: string
+      workers:
+        description: Process-pool workers (ubuntu-latest is ~2–4 vCPU)
+        required: true
+        default: "2"
+        type: string
+      resume:
+        description: Continue from the latest calibrate-out artifact
+        required: false
+        default: false
+        type: boolean
+      note:
+        description: Note stored on the jsonl rows
+        required: false
+        default: gha calibrate
+        type: string
+
+# Free GitHub-hosted jobs hard-cap at 6 hours. Leave headroom for install + artifact upload.
+env:
+  OUT_JSONL: calibrate_out.jsonl
+  ENGINE_REPO: https://github.com/TSVRN9/settlers_of_catan_rl.git
+  ENGINE_SHA: 19c8ca4c27238aad1df2580c7daa0c4478aa2006
+
+jobs:
+  calibrate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    permissions:
+      actions: read
+      contents: read
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Fetch settlers_of_catan_rl engine
+        run: |
+          set -euo pipefail
+          mkdir -p third_party
+          rm -rf third_party/settlers_of_catan_rl
+          git clone "$ENGINE_REPO" third_party/settlers_of_catan_rl
+          git -C third_party/settlers_of_catan_rl checkout --detach "$ENGINE_SHA"
+          test -f third_party/settlers_of_catan_rl/web/public/models/v89w.bin
+          test -f third_party/settlers_of_catan_rl/catan_engine/Cargo.toml
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo + engine wheels
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            third_party/settlers_of_catan_rl/catan_engine/target
+          key: ${{ runner.os }}-catan-engine-${{ env.ENGINE_SHA }}-${{ hashFiles('third_party/settlers_of_catan_rl/catan_engine/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-catan-engine-${{ env.ENGINE_SHA }}-
+            ${{ runner.os }}-catan-engine-
+
+      - name: Install Python deps
+        run: |
+          python -m pip install -U pip
+          pip install -r requirements.txt maturin
+
+      - name: Build and install catan_engine
+        run: |
+          set -euo pipefail
+          cd third_party/settlers_of_catan_rl
+          maturin build --release -m catan_engine/Cargo.toml
+          wheel=$(ls -1 catan_engine/target/wheels/catan_engine-*.whl | tail -n1)
+          pip install --force-reinstall "$wheel"
+          python -c "import catan_engine; assert hasattr(catan_engine, 'ValueNet'); print('catan_engine OK', catan_engine.ValueNet)"
+
+      - name: Download previous calibrate-out (resume)
+        if: ${{ inputs.resume }}
+        uses: dawidd6/action-download-artifact@v6
+        with:
+          name: calibrate-out
+          workflow: calibrate.yml
+          workflow_conclusion: ""
+          search_artifacts: true
+          path: _resume_artifact
+          if_no_artifact_found: fail
+
+      - name: Place resumed jsonl
+        if: ${{ inputs.resume }}
+        run: |
+          set -euo pipefail
+          found=$(find _resume_artifact -type f -name 'calibrate_out.jsonl' | head -n1)
+          test -n "$found"
+          cp "$found" "$OUT_JSONL"
+          echo "Resuming from $found ($(wc -l < "$OUT_JSONL") lines)"
+
+      - name: Run calibration
+        run: |
+          set -euo pipefail
+          echo "Board: ${{ inputs.board_json }}"
+          echo "Resume: ${{ inputs.resume }}"
+          ls -la "${{ inputs.board_json }}"
+          if [ "${{ inputs.resume }}" = "true" ]; then
+            test -f "$OUT_JSONL"
+            python calibrate_cli.py \
+              --case-id "${{ inputs.case_id }}" \
+              --history "$OUT_JSONL" \
+              --out "$OUT_JSONL" \
+              --resume \
+              --sim-picks "${{ inputs.sim_picks }}" \
+              --round1 "${{ inputs.round1 }}" \
+              --round2 "${{ inputs.round2 }}" \
+              --checkpoint-every "${{ inputs.checkpoint_every }}" \
+              --workers "${{ inputs.workers }}" \
+              --note "${{ inputs.note }}"
+          else
+            python calibrate_cli.py \
+              --board-json "${{ inputs.board_json }}" \
+              --out "$OUT_JSONL" \
+              --sim-picks "${{ inputs.sim_picks }}" \
+              --round1 "${{ inputs.round1 }}" \
+              --round2 "${{ inputs.round2 }}" \
+              --checkpoint-every "${{ inputs.checkpoint_every }}" \
+              --workers "${{ inputs.workers }}" \
+              --note "${{ inputs.note }}"
+          fi
+
+      - name: Upload calibrate-out
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: calibrate-out
+          path: calibrate_out.jsonl
+          if-no-files-found: warn
+          retention-days: 30

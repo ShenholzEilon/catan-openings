@@ -1,0 +1,1134 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Human-line calibration</title>
+<style>
+  * { box-sizing: border-box; }
+  body { background: #1b4f72; font-family: Arial, sans-serif; color: #fff; margin: 0;
+         display: flex; flex-wrap: wrap; gap: 24px; padding: 20px; align-items: flex-start; min-height: 100vh; }
+  #left { flex: 0 0 auto; }
+  h2 { margin: 0 0 10px; font-size: 20px; }
+  .board-container { background: #24658c; border-radius: 30px; padding: 16px;
+                     box-shadow: 0 15px 35px rgba(0,0,0,0.4); border: 4px solid #154360; }
+  #panel { flex: 1 1 520px; max-width: 780px; background: #154360; border: 3px solid #24658c;
+           border-radius: 18px; padding: 18px; font-size: 14px; line-height: 1.45; }
+  #panel h3 { margin: 14px 0 6px; font-size: 15px; color: #f39c12; border-bottom: 1px solid #2980b9; padding-bottom: 3px; }
+  #panel h3:first-child { margin-top: 0; }
+  .muted { color: #aed6f1; font-size: 12px; }
+  .btn { background: #f39c12; color: #1b2631; border: 0; border-radius: 8px; padding: 9px 16px;
+         font-weight: bold; font-size: 14px; cursor: pointer; margin: 8px 8px 0 0; }
+  .btn.secondary { background: #5d6d7e; color: #fff; }
+  .btn.danger { background: #922b21; color: #fff; }
+  .btn.small { padding: 6px 10px; font-size: 12px; margin: 4px 4px 0 0; }
+  .btn:disabled { opacity: 0.4; cursor: default; }
+  .btn.active { outline: 2px solid #f9e79f; outline-offset: 1px; }
+  .chip {
+    display: inline-block; border: 2px solid #2980b9; border-radius: 8px; padding: 6px 10px;
+    margin: 3px; cursor: pointer; font-weight: bold; font-size: 12px; background: #0e2f44; color: #fff;
+  }
+  .chip.on { border-color: #f1c40f; box-shadow: 0 0 0 1px #f1c40f; }
+  .chip.res-wood { background: #1e8449; } .chip.res-brick { background: #d35400; }
+  .chip.res-sheep { background: #27ae60; } .chip.res-wheat { background: #f4d03f; color: #1b2631; }
+  .chip.res-ore { background: #7f8c8d; } .chip.res-desert { background: #d4ac0d; color: #1b2631; }
+  .chip.port-WOOD { background: #1e8449; } .chip.port-BRICK { background: #d35400; }
+  .chip.port-SHEEP { background: #27ae60; } .chip.port-WHEAT { background: #f1c40f; color: #1b2631; }
+  .chip.port-ORE { background: #7f8c8d; } .chip.port-31 { background: #2980b9; }
+  .spinner { display: inline-block; width: 14px; height: 14px; border: 3px solid #aed6f1; border-top-color: transparent;
+             border-radius: 50%; animation: spin 1s linear infinite; vertical-align: -3px; margin-right: 6px; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  table { border-collapse: collapse; width: 100%; font-size: 12px; margin-top: 4px; }
+  th, td { text-align: left; padding: 3px 5px; border-bottom: 1px solid #24658c; vertical-align: top; }
+  tr.human td { color: #f9e79f; font-weight: bold; }
+  tr.master td { color: #aed6f1; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 6px 0; }
+  select, input[type=number], input[type=text] { background: #0e2f44; color: #fff; border: 1px solid #2980b9;
+         border-radius: 6px; padding: 5px 8px; }
+  input[type=checkbox] { transform: scale(1.15); }
+  .legal { cursor: pointer; }
+  .legal:hover { fill: #f9e79f; opacity: 1; }
+  .mode { background: #0e2f44; border-radius: 8px; padding: 8px 10px; margin: 8px 0; }
+  .editor { background: #0e2f44; border: 2px solid #f39c12; border-radius: 10px; padding: 10px 12px; margin: 8px 0; }
+  .editor h4 { margin: 0 0 8px; color: #f9e79f; font-size: 14px; }
+  .swatch { display: inline-block; width: 12px; height: 12px; border-radius: 2px; border: 1px solid #1b2631; vertical-align: -1px; margin-right: 3px; }
+  a { color: #f9e79f; }
+  .err { background: #922b21; border-radius: 8px; padding: 8px 10px; margin: 8px 0; }
+  .okmsg { background: #1e8449; border-radius: 8px; padding: 8px 10px; margin: 8px 0; }
+  .eg-grid { display: grid; grid-template-columns: 1.2fr repeat(5, 1fr); gap: 4px 6px; font-size: 12px; align-items: center; }
+  .eg-grid .head { color: #f9e79f; font-weight: bold; }
+</style>
+</head>
+<body>
+<div id="left">
+  <h2>Human-line calibration</h2>
+  <div class="board-container">
+    <svg id="board" width="660" height="560" viewBox="60 -20 620 560"></svg>
+  </div>
+  <p class="muted" style="margin-top:8px;">
+    Enter a real master game: board → 8 opens (settle+road each) → final pieces → endgame →
+    <b>Save master board</b> (reload anytime). Sims are optional later.
+  </p>
+  <p class="muted"><a href="/">← Back to trainer</a></p>
+</div>
+<div id="panel">Loading…</div>
+<script>
+const NS = "http://www.w3.org/2000/svg";
+const COLORS = ["RED", "BLUE", "WHITE", "ORANGE"];
+const RESOURCES = ["wood", "brick", "sheep", "wheat", "ore", "desert"];
+const NUMBERS = [2, 3, 4, 5, 6, 8, 9, 10, 11, 12];
+const PORT_TYPES = ["3:1", "WOOD", "BRICK", "SHEEP", "WHEAT", "ORE"];
+const PORT_COLORS = {
+  WOOD: "#1e8449", BRICK: "#d35400", ORE: "#7f8c8d", SHEEP: "#27ae60", WHEAT: "#f1c40f", "3:1": "#2980b9"
+};
+const RESOURCE_COLORS = {
+  wood: "#1e8449", brick: "#d35400", ore: "#7f8c8d", sheep: "#27ae60", wheat: "#f4d03f", desert: "#d4ac0d"
+};
+const PLAYER_COLORS = { RED: "#e74c3c", BLUE: "#2e86de", WHITE: "#f5f6fa", ORANGE: "#e67e22" };
+const SNAKE = [0, 1, 2, 3, 3, 2, 1, 0];
+const MAX_PORTS = 9;
+
+const svg = document.getElementById("board");
+const panel = document.getElementById("panel");
+const DRAFT_KEY = "catan_calibrate_draft_v1";
+let tiles = [], ports = [], harborSlots = [], seats = [...COLORS];
+let opening = []; // [{settlement, road:[a,b]}, ...] snake order
+let pendingSettle = null; // node waiting for its opening road
+let geometry = null, mode = "tiles", pollTimer = null;
+let selectedTile = null, selectedSlot = null;
+let round1Val = 100, round2Val = 400, checkpointEveryVal = 500, caseIdVal = "", noteVal = "";
+let simPicks = [1, 2, 3, 4, 5, 6, 7, 8]; // which snake picks to simulate
+let priorPicks = []; // completed pick results from a checkpoint
+let resumeState = null; // mid-pick resume snapshot
+let gamesDoneVal = 0;
+let flash = null;
+let progress = { buildings: [], roads: [], build_order: [] };
+let endgame = {};
+let pieceKind = "road"; // road | settlement | city | erase
+let pieceColor = "RED";
+let roadFrom = null;
+let edgeSet = new Set();
+let draftReady = false; // don't autosave during boot wipe
+function settlements() { return opening.map(o => o.settlement); }
+function emptyProgress() { return { buildings: [], roads: [], build_order: [] }; }
+function draftSnapshot() {
+  return {
+    tiles, ports, harborSlots, seats,
+    opening, pendingSettle,
+    progress: {
+      buildings: progress.buildings || [],
+      roads: progress.roads || [],
+      build_order: progress.build_order || [],
+    },
+    endgame, mode, pieceKind, pieceColor,
+    round1Val, round2Val, checkpointEveryVal, simPicks, priorPicks, resumeState, gamesDoneVal,
+    caseIdVal, noteVal, geometry,
+    savedAt: Date.now(),
+  };
+}
+function saveDraft() {
+  if (!draftReady || !geometry || !tiles.length) return;
+  try { localStorage.setItem(DRAFT_KEY, JSON.stringify(draftSnapshot())); } catch (_) {}
+}
+function clearDraft() {
+  try { localStorage.removeItem(DRAFT_KEY); } catch (_) {}
+}
+function readDraft() {
+  try {
+    const raw = localStorage.getItem(DRAFT_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch (_) { return null; }
+}
+function applyDraft(d) {
+  tiles = d.tiles || [];
+  harborSlots = d.harborSlots || [];
+  ports = normalizePorts(d.ports || []);
+  seats = (d.seats && d.seats.length === 4) ? d.seats : [...COLORS];
+  opening = d.opening || [];
+  pendingSettle = d.pendingSettle != null ? d.pendingSettle : null;
+  progress = {
+    buildings: (d.progress && d.progress.buildings) || [],
+    roads: (d.progress && d.progress.roads) || [],
+    build_order: (d.progress && d.progress.build_order) || [],
+  };
+  endgame = blankEndgame();
+  if (d.endgame) {
+    for (const c of Object.keys(d.endgame)) endgame[c] = { ...endgame[c], ...d.endgame[c] };
+  }
+  mode = d.mode || "tiles";
+  pieceKind = d.pieceKind || "road";
+  pieceColor = d.pieceColor || seats[0] || "RED";
+  round1Val = d.round1Val || 100;
+  round2Val = d.round2Val != null ? d.round2Val : 400;
+  checkpointEveryVal = d.checkpointEveryVal != null ? d.checkpointEveryVal : 500;
+  simPicks = Array.isArray(d.simPicks) && d.simPicks.length ? d.simPicks.map(Number) : [1,2,3,4,5,6,7,8];
+  priorPicks = Array.isArray(d.priorPicks) ? d.priorPicks : [];
+  resumeState = d.resumeState || null;
+  gamesDoneVal = d.gamesDoneVal || 0;
+  caseIdVal = d.caseIdVal || "";
+  noteVal = d.noteVal || "";
+  geometry = d.geometry;
+  if (geometry) rebuildEdgeSet();
+  roadFrom = null;
+  selectedTile = null;
+  selectedSlot = null;
+  flash = { kind: "ok", text: "Restored your in-progress board (this browser)" };
+}
+function ensureBuildOrder() {
+  if (!progress.build_order) progress.build_order = [];
+}
+function nextBuildSeq() {
+  ensureBuildOrder();
+  let max = 0;
+  for (const e of progress.build_order) if (e.seq > max) max = e.seq;
+  return max + 1;
+}
+function recordBuild(color, kind, node) {
+  ensureBuildOrder();
+  const last = [...progress.build_order].reverse().find(e => e.node === node);
+  if (last && last.kind === kind && last.color === color) return;
+  progress.build_order.push({ seq: nextBuildSeq(), color, kind, node });
+}
+function removeBuildOrderForNode(node) {
+  ensureBuildOrder();
+  progress.build_order = progress.build_order.filter(e => e.node !== node);
+}
+/** Seed chronological order from the opening snake when missing. */
+function seedBuildOrderFromSnake() {
+  ensureBuildOrder();
+  if (opening.length !== 8) return;
+  if (progress.build_order.length) return;
+  for (let i = 0; i < 8; i++) {
+    progress.build_order.push({
+      seq: i + 1,
+      color: seats[SNAKE[i]],
+      kind: "settlement",
+      node: opening[i].settlement,
+    });
+  }
+}
+/** Per-player priority label for each node: number = that player's step when the piece was last set (settle or city). */
+function playerBuildLabels() {
+  ensureBuildOrder();
+  const labels = {};
+  const counts = {};
+  for (const e of progress.build_order) {
+    if (!counts[e.color]) counts[e.color] = 0;
+    counts[e.color] += 1;
+    labels[e.node] = {
+      seq: counts[e.color],
+      city: e.kind === "city",
+      color: e.color,
+    };
+  }
+  for (const b of progress.buildings) {
+    if (b.kind === "city" && labels[b.node] && labels[b.node].color === b.color) {
+      labels[b.node].city = true;
+    }
+  }
+  return labels;
+}
+function buildOrderHtml() {
+  ensureBuildOrder();
+  if (!progress.build_order.length) {
+    return `<div class="muted">Build order empty — paint settles/cities in the order they were built.</div>`;
+  }
+  const byColor = {};
+  for (const c of seats) byColor[c] = [];
+  for (const e of progress.build_order) {
+    if (!byColor[e.color]) byColor[e.color] = [];
+    byColor[e.color].push(e.kind === "city" ? `city ${e.node}` : `settle ${e.node}`);
+  }
+  return seats.map(c => {
+    const steps = byColor[c] || [];
+    const body = steps.length
+      ? steps.map((s, i) => `${i + 1}. ${s}`).join(" → ")
+      : "<span class='muted'>none</span>";
+    return `<div><span class="swatch" style="background:${PLAYER_COLORS[c]}"></span><b>${c}</b>: ${body}</div>`;
+  }).join("");
+}
+
+function blankEndgame() {
+  const eg = {};
+  for (const c of COLORS) {
+    eg[c] = { knights: 0, largest_army: false, longest_road: false, vp_cards: 0, victory_points: 0 };
+  }
+  return eg;
+}
+endgame = blankEndgame();
+
+async function api(path, body) {
+  const opts = body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
+  return (await fetch(path, opts)).json();
+}
+function el(tag, attrs, parent, text) {
+  const e = document.createElementNS(NS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (text !== undefined) e.textContent = text;
+  if (parent) parent.appendChild(e);
+  return e;
+}
+function clear(g) { while (g.firstChild) g.removeChild(g.firstChild); }
+function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
+function pct(x) { return Math.round(x * 100) + "%"; }
+function rememberForm() {
+  const r1 = document.getElementById("round1");
+  const r2 = document.getElementById("round2");
+  const ck = document.getElementById("checkpoint");
+  const c = document.getElementById("caseid");
+  const n = document.getElementById("casenote");
+  if (r1) round1Val = Math.max(1, +r1.value || 100);
+  if (r2) round2Val = Math.max(0, +r2.value || 0);
+  if (ck) checkpointEveryVal = Math.max(0, +ck.value || 0);
+  if (c) caseIdVal = c.value || "";
+  if (n) noteVal = n.value || "";
+  readEndgameForm();
+}
+window.toggleSimPick = (p, checked) => {
+  rememberForm();
+  const set = new Set(simPicks);
+  if (checked) set.add(p); else set.delete(p);
+  simPicks = [...set].sort((a, b) => a - b);
+};
+window.setSimSeat = (seatIdx) => {
+  // Seat i plays snake picks where SNAKE[pick-1] === seatIdx (two picks each).
+  simPicks = [];
+  for (let p = 1; p <= 8; p++) if (SNAKE[p - 1] === seatIdx) simPicks.push(p);
+  renderPanel();
+};
+window.setSimAll = () => { simPicks = [1,2,3,4,5,6,7,8]; renderPanel(); };
+function portAtSlot(slotId) { return ports.find(p => p.slot === slotId) || null; }
+function slotMeta(slotId) { return harborSlots.find(s => s.id === slotId); }
+function coordKey(slotId) {
+  const s = slotMeta(slotId);
+  return s ? s.coord.join(",") : "";
+}
+function edgeKey(a, b) { return [a, b].sort((x, y) => x - y).join("-"); }
+function rebuildEdgeSet() {
+  edgeSet = new Set((geometry?.edges || []).map(e => edgeKey(e[0], e[1])));
+}
+function areAdjacent(a, b) { return edgeSet.has(edgeKey(a, b)); }
+function normalizePorts(raw) {
+  if (!raw || !raw.length) return [];
+  if (typeof raw[0] === "string" || raw[0] == null) {
+    const std = harborSlots.filter(s => s.standard);
+    return raw.map((label, i) => ({ slot: std[i] ? std[i].id : i, label }));
+  }
+  return raw.map(p => ({ slot: +p.slot, label: p.label }));
+}
+function buildingAt(node) { return progress.buildings.find(b => b.node === node); }
+function roadAt(a, b) {
+  const k = edgeKey(a, b);
+  return progress.roads.find(r => edgeKey(r.edge[0], r.edge[1]) === k);
+}
+
+function seedProgressFromSnake() {
+  if (opening.length !== 8) return;
+  for (let i = 0; i < 8; i++) {
+    const node = opening[i].settlement;
+    const color = seats[SNAKE[i]];
+    const existing = buildingAt(node);
+    if (!existing) progress.buildings.push({ node, color, kind: "settlement" });
+    // Seed opening roads into progress if missing
+    const r = opening[i].road;
+    if (r && !roadAt(r[0], r[1])) {
+      progress.roads.push({ edge: [...r].sort((a, b) => a - b), color });
+    }
+  }
+  seedBuildOrderFromSnake();
+}
+
+function drawBoard() {
+  if (!geometry) return;
+  clear(svg);
+  const defs = el("defs", {}, svg);
+  el("polygon", { id: "hex", points: "50,0 100,28.87 100,86.6 50,115.47 0,86.6 0,28.87" }, defs);
+  const base = el("g", {}, svg);
+  geometry.tiles.forEach((t, i) => {
+    const selected = mode === "tiles" && selectedTile === i;
+    const g = el("g", { transform: `translate(${t.x},${t.y})`, style: mode === "tiles" ? "cursor:pointer" : "" }, base);
+    el("use", {
+      href: "#hex",
+      fill: RESOURCE_COLORS[t.resource] || t.fill,
+      stroke: selected ? "#f1c40f" : "#154360",
+      "stroke-width": selected ? 5 : 2.5,
+    }, g);
+    if (t.number) {
+      const red = t.number === 6 || t.number === 8;
+      el("circle", { cx: 50, cy: 57.73, r: 20, fill: "#fdfefe", stroke: red ? "#c0392b" : "#b9770e", "stroke-width": 2 }, g);
+      el("text", { x: 50, y: 63, "font-size": red ? 18 : 16, "font-weight": "bold", fill: red ? "#c0392b" : "#2c3e50", "text-anchor": "middle" }, g, t.number);
+    } else {
+      el("text", { x: 50, y: 63, "font-size": 12, "font-weight": "bold", fill: "#5b4606", "text-anchor": "middle" }, g, "Desert");
+    }
+    if (mode === "tiles") g.addEventListener("click", () => selectTile(i));
+  });
+
+  if (mode === "ports" || ports.length) {
+    for (const slot of harborSlots) {
+      const placed = portAtSlot(slot.id);
+      const selected = mode === "ports" && selectedSlot === slot.id;
+      if (!placed && mode !== "ports") continue;
+      const g = el("g", { style: mode === "ports" ? "cursor:pointer" : "" }, base);
+      el("circle", {
+        cx: slot.x, cy: slot.y, r: selected ? 18 : (placed ? 15 : 11),
+        fill: placed ? (PORT_COLORS[placed.label] || "#2980b9") : "#1b4f72",
+        opacity: placed ? 1 : 0.45,
+        stroke: selected ? "#f1c40f" : (placed ? "#154360" : "#5dade2"),
+        "stroke-width": selected ? 4 : 2,
+        "stroke-dasharray": placed ? "none" : "3,2",
+      }, g);
+      if (placed) {
+        const short = placed.label === "3:1" ? "3:1" : placed.label.slice(0, 3);
+        el("text", { x: slot.x, y: slot.y + 4, "font-size": 9, "font-weight": "bold", fill: "#fff", "text-anchor": "middle" }, g, short);
+      } else {
+        el("text", { x: slot.x, y: slot.y + 3, "font-size": 8, fill: "#aed6f1", "text-anchor": "middle" }, g, "+");
+      }
+      if (mode === "ports") g.addEventListener("click", () => selectHarbor(slot.id));
+    }
+  }
+
+  // Opening + progress roads
+  const roadsG = el("g", {}, svg);
+  const drawnEdges = new Set();
+  function drawRoad(edge, color) {
+    const k = edgeKey(edge[0], edge[1]);
+    if (drawnEdges.has(k)) return;
+    drawnEdges.add(k);
+    const a = geometry.nodes[String(edge[0])], b = geometry.nodes[String(edge[1])];
+    if (!a || !b) return;
+    el("line", { x1: a[0], y1: a[1], x2: b[0], y2: b[1], stroke: "#1b2631", "stroke-width": 11, "stroke-linecap": "round" }, roadsG);
+    el("line", { x1: a[0], y1: a[1], x2: b[0], y2: b[1], stroke: PLAYER_COLORS[color], "stroke-width": 7, "stroke-linecap": "round" }, roadsG);
+  }
+  opening.forEach((o, i) => { if (o.road) drawRoad(o.road, seats[SNAKE[i]]); });
+  for (const r of progress.roads) drawRoad(r.edge, r.color);
+
+  // Legal opening-road highlights
+  if (mode === "settle" && pendingSettle != null) {
+    for (const e of (geometry.edges || [])) {
+      if (e[0] !== pendingSettle && e[1] !== pendingSettle) continue;
+      const a = geometry.nodes[String(e[0])], b = geometry.nodes[String(e[1])];
+      if (!a || !b) continue;
+      const line = el("line", {
+        x1: a[0], y1: a[1], x2: b[0], y2: b[1],
+        stroke: "#f1c40f", "stroke-width": 10, "stroke-linecap": "round", opacity: 0.85,
+        style: "cursor:pointer",
+      }, roadsG);
+      line.addEventListener("click", () => completeOpeningRoad(e[0] === pendingSettle ? e[1] : e[0]));
+    }
+  }
+  // Final-board road: after first node, yellow clickable edges (works from settlements too)
+  if (mode === "final" && pieceKind === "road" && roadFrom != null) {
+    for (const e of (geometry.edges || [])) {
+      if (e[0] !== roadFrom && e[1] !== roadFrom) continue;
+      if (roadAt(e[0], e[1])) continue;
+      const a = geometry.nodes[String(e[0])], b = geometry.nodes[String(e[1])];
+      if (!a || !b) continue;
+      const line = el("line", {
+        x1: a[0], y1: a[1], x2: b[0], y2: b[1],
+        stroke: "#f1c40f", "stroke-width": 10, "stroke-linecap": "round", opacity: 0.9,
+        style: "cursor:pointer",
+      }, roadsG);
+      const other = e[0] === roadFrom ? e[1] : e[0];
+      line.addEventListener("click", () => clickFinalNode(other));
+    }
+  }
+
+  const nodesG = el("g", {}, svg);
+  const hitG = el("g", {}, svg); // click targets above buildings
+  const settleList = settlements();
+  const buildLabels = mode === "final" ? playerBuildLabels() : {};
+  for (const [id, xy] of Object.entries(geometry.nodes)) {
+    const n = +id;
+    const b = buildingAt(n);
+    const snakeIdx = settleList.indexOf(n);
+
+    if (b) {
+      const col = PLAYER_COLORS[b.color];
+      if (b.kind === "city") {
+        el("polygon", {
+          points: `${xy[0]},${xy[1]-12} ${xy[0]+11},${xy[1]-2} ${xy[0]+11},${xy[1]+10} ${xy[0]-11},${xy[1]+10} ${xy[0]-11},${xy[1]-2}`,
+          fill: col, stroke: "#1b2631", "stroke-width": 2.5,
+        }, nodesG);
+      } else {
+        el("rect", { x: xy[0]-9, y: xy[1]-9, width: 18, height: 18, rx: 3, fill: col, stroke: "#1b2631", "stroke-width": 2.5 }, nodesG);
+      }
+    } else if (snakeIdx >= 0 && mode !== "final") {
+      const seat = seats[SNAKE[snakeIdx]];
+      el("rect", { x: xy[0]-9, y: xy[1]-9, width: 18, height: 18, rx: 3, fill: PLAYER_COLORS[seat], stroke: "#1b2631", "stroke-width": 2.5 }, nodesG);
+      el("text", { x: xy[0], y: xy[1]+4, "font-size": 10, "font-weight": "bold", fill: seat === "WHITE" ? "#1b2631" : "#fff", "text-anchor": "middle" }, nodesG, String(snakeIdx+1));
+    }
+    if (mode === "final" && b && buildLabels[n]) {
+      const lab = buildLabels[n];
+      const txt = lab.city ? `${lab.seq}C` : String(lab.seq);
+      el("text", { x: xy[0], y: xy[1]+4, "font-size": 9, "font-weight": "bold", fill: b.color === "WHITE" ? "#1b2631" : "#fff", "text-anchor": "middle" }, nodesG, txt);
+    } else if (snakeIdx >= 0 && mode === "final" && b) {
+      el("text", { x: xy[0], y: xy[1]+4, "font-size": 9, "font-weight": "bold", fill: b.color === "WHITE" ? "#1b2631" : "#fff", "text-anchor": "middle" }, nodesG, String(snakeIdx+1));
+    }
+
+    // Hit targets last so settlements/cities are clickable for roads / edits.
+    if (mode === "final") {
+      const selected = pieceKind === "road" && roadFrom === n;
+      const c = el("circle", {
+        cx: xy[0], cy: xy[1], r: b ? 14 : 9,
+        fill: selected ? "#f1c40f" : "#ffffff",
+        opacity: selected ? 0.55 : (b ? 0.01 : 0.22),
+        class: "legal",
+        style: "cursor:pointer",
+      }, hitG);
+      c.addEventListener("click", () => clickFinalNode(n));
+    } else if (mode === "settle") {
+      if (pendingSettle == null && snakeIdx < 0 && opening.length < 8) {
+        const c = el("circle", { cx: xy[0], cy: xy[1], r: 8, fill: "#fff", opacity: 0.25, class: "legal" }, hitG);
+        c.addEventListener("click", () => startOpeningSettle(n));
+      } else if (pendingSettle === n) {
+        el("circle", { cx: xy[0], cy: xy[1], r: 10, fill: "#f1c40f", stroke: "#1b2631", "stroke-width": 2 }, hitG);
+      }
+    }
+  }
+}
+
+function syncTilesLocal() {
+  geometry.tiles.forEach((t, i) => {
+    t.resource = tiles[i][0];
+    t.number = tiles[i][1];
+    t.fill = RESOURCE_COLORS[t.resource];
+  });
+  drawBoard();
+}
+
+function selectTile(i) {
+  selectedTile = i; selectedSlot = null; mode = "tiles";
+  drawBoard(); renderPanel();
+}
+function selectHarbor(slotId) {
+  selectedSlot = slotId; selectedTile = null; mode = "ports";
+  drawBoard(); renderPanel();
+}
+window.selectHarbor = selectHarbor;
+
+window.setTileResource = (res) => {
+  if (selectedTile == null) return;
+  tiles[selectedTile] = [res, res === "desert" ? null : (tiles[selectedTile][1] || 6)];
+  syncTilesLocal(); renderPanel();
+};
+window.setTileNumber = (num) => {
+  if (selectedTile == null || tiles[selectedTile][0] === "desert") return;
+  tiles[selectedTile][1] = num;
+  syncTilesLocal(); renderPanel();
+};
+window.setHarborType = (label) => {
+  if (selectedSlot == null) return;
+  const existing = portAtSlot(selectedSlot);
+  const key = coordKey(selectedSlot);
+  ports = ports.filter(p => p.slot !== selectedSlot && coordKey(p.slot) !== key);
+  if (!existing && ports.length >= MAX_PORTS) {
+    flash = { kind: "err", text: `Already have ${MAX_PORTS} harbours — remove one first` };
+    renderPanel(); return;
+  }
+  ports.push({ slot: selectedSlot, label });
+  flash = null; drawBoard(); renderPanel();
+};
+window.clearHarbor = () => {
+  if (selectedSlot == null) return;
+  ports = ports.filter(p => p.slot !== selectedSlot);
+  drawBoard(); renderPanel();
+};
+window.clearAllHarbors = () => { ports = []; selectedSlot = null; drawBoard(); renderPanel(); };
+
+function startOpeningSettle(n) {
+  if (opening.length >= 8 || pendingSettle != null) return;
+  if (settlements().includes(n)) return;
+  pendingSettle = n;
+  flash = null;
+  drawBoard(); renderPanel();
+}
+function completeOpeningRoad(other) {
+  if (pendingSettle == null) return;
+  if (!areAdjacent(pendingSettle, other)) {
+    flash = { kind: "err", text: "Pick a yellow road from the settlement" };
+    renderPanel(); return;
+  }
+  opening.push({
+    settlement: pendingSettle,
+    road: [pendingSettle, other].sort((a, b) => a - b),
+  });
+  pendingSettle = null;
+  flash = null;
+  drawBoard(); renderPanel();
+}
+function undoSettle() {
+  if (pendingSettle != null) { pendingSettle = null; drawBoard(); renderPanel(); return; }
+  opening.pop();
+  const keep = new Set(settlements());
+  progress.buildings = progress.buildings.filter(b => keep.has(b.node));
+  ensureBuildOrder();
+  progress.build_order = progress.build_order.filter(e => keep.has(e.node));
+  drawBoard(); renderPanel();
+}
+function clearSettles() {
+  opening = [];
+  pendingSettle = null;
+  progress = emptyProgress();
+  roadFrom = null;
+  drawBoard(); renderPanel();
+}
+
+function clickFinalNode(n) {
+  if (pieceKind === "erase") {
+    progress.buildings = progress.buildings.filter(b => b.node !== n);
+    progress.roads = progress.roads.filter(r => r.edge[0] !== n && r.edge[1] !== n);
+    removeBuildOrderForNode(n);
+    roadFrom = null;
+    drawBoard(); renderPanel();
+    return;
+  }
+  if (pieceKind === "road") {
+    if (roadFrom == null) {
+      roadFrom = n;
+      drawBoard(); renderPanel();
+      return;
+    }
+    if (roadFrom === n) { roadFrom = null; drawBoard(); renderPanel(); return; }
+    if (!areAdjacent(roadFrom, n)) {
+      flash = { kind: "err", text: `Nodes ${roadFrom} and ${n} are not adjacent` };
+      roadFrom = n;
+      drawBoard(); renderPanel();
+      return;
+    }
+    const existing = roadAt(roadFrom, n);
+    if (existing) {
+      // replace color
+      existing.color = pieceColor;
+    } else {
+      progress.roads.push({ edge: [roadFrom, n].sort((a, b) => a - b), color: pieceColor });
+    }
+    roadFrom = null;
+    flash = null;
+    drawBoard(); renderPanel();
+    return;
+  }
+  // settlement / city — append to chronological build order for priority analysis
+  const existing = buildingAt(n);
+  if (existing) {
+    const changed = existing.color !== pieceColor || existing.kind !== pieceKind;
+    existing.color = pieceColor;
+    existing.kind = pieceKind;
+    if (changed) recordBuild(pieceColor, pieceKind, n);
+  } else {
+    progress.buildings.push({ node: n, color: pieceColor, kind: pieceKind });
+    recordBuild(pieceColor, pieceKind, n);
+  }
+  drawBoard(); renderPanel();
+}
+
+window.setPieceKind = (k) => { pieceKind = k; roadFrom = null; drawBoard(); renderPanel(); };
+window.setPieceColor = (c) => { pieceColor = c; renderPanel(); };
+window.clearProgressExtras = () => {
+  const snakeSet = new Set(settlements());
+  progress.buildings = progress.buildings.filter(b => snakeSet.has(b.node)).map(b => ({ ...b, kind: "settlement" }));
+  progress.roads = opening.filter(o => o.road).map((o, i) => ({
+    edge: [...o.road], color: seats[SNAKE[i]],
+  }));
+  progress.build_order = [];
+  seedBuildOrderFromSnake();
+  roadFrom = null;
+  drawBoard(); renderPanel();
+};
+window.undoLastBuild = () => {
+  ensureBuildOrder();
+  if (progress.build_order.length <= 8) {
+    flash = { kind: "err", text: "Cannot undo opening snake builds — reset extras or edit opening" };
+    renderPanel();
+    return;
+  }
+  const last = progress.build_order.pop();
+  // Rebuild building state for that node from remaining order + snake
+  const remaining = progress.build_order.filter(e => e.node === last.node);
+  if (!remaining.length) {
+    const snakeIdx = settlements().indexOf(last.node);
+    if (snakeIdx >= 0) {
+      progress.buildings = progress.buildings.filter(b => b.node !== last.node);
+      progress.buildings.push({ node: last.node, color: seats[SNAKE[snakeIdx]], kind: "settlement" });
+    } else {
+      progress.buildings = progress.buildings.filter(b => b.node !== last.node);
+    }
+  } else {
+    const tip = remaining[remaining.length - 1];
+    const b = buildingAt(last.node);
+    if (b) { b.color = tip.color; b.kind = tip.kind; }
+  }
+  flash = null;
+  drawBoard(); renderPanel();
+};
+
+function setMode(m) {
+  rememberForm();
+  mode = m;
+  if (m !== "tiles") selectedTile = null;
+  if (m !== "ports") selectedSlot = null;
+  if (m === "final") {
+    seedProgressFromSnake();
+    pieceColor = seats[0] || "RED";
+  }
+  if (m !== "final") roadFrom = null;
+  drawBoard();
+  renderPanel();
+}
+window.setMode = setMode;
+
+function seatSelects() {
+  return seats.map((c, i) => {
+    const opts = COLORS.map(x => `<option value="${x}" ${x===c?"selected":""}>${x}</option>`).join("");
+    return `P${i+1} <select onchange="setSeat(${i}, this.value)">${opts}</select>`;
+  }).join(" &nbsp; ");
+}
+window.setSeat = (i, v) => {
+  if (seats.includes(v) && seats[i] !== v) {
+    const j = seats.indexOf(v);
+    seats[j] = seats[i];
+  }
+  seats[i] = v;
+  drawBoard(); renderPanel();
+};
+
+function readEndgameForm() {
+  for (const c of seats) {
+    const kn = document.getElementById(`eg-k-${c}`);
+    if (!kn) continue;
+    endgame[c] = {
+      knights: +kn.value || 0,
+      largest_army: !!document.getElementById(`eg-la-${c}`)?.checked,
+      longest_road: !!document.getElementById(`eg-lr-${c}`)?.checked,
+      vp_cards: +(document.getElementById(`eg-vp-${c}`)?.value || 0),
+      victory_points: +(document.getElementById(`eg-tot-${c}`)?.value || 0),
+    };
+  }
+}
+function endgameHtml() {
+  let html = `<h3>Endgame stats</h3>
+    <div class="muted">Knights played, who held LA / LR, VP cards, and final victory points.</div>
+    <div class="eg-grid" style="margin-top:8px">
+      <div class="head">Seat</div><div class="head">Knights</div><div class="head">LA</div><div class="head">LR</div><div class="head">VP cards</div><div class="head">Total VP</div>`;
+  seats.forEach((c, i) => {
+    const s = endgame[c] || { knights: 0, largest_army: false, longest_road: false, vp_cards: 0, victory_points: 0 };
+    html += `<div><span class="swatch" style="background:${PLAYER_COLORS[c]}"></span>P${i+1} ${c}</div>
+      <div><input id="eg-k-${c}" type="number" min="0" max="20" value="${s.knights}" style="width:60px"></div>
+      <div><input id="eg-la-${c}" type="checkbox" ${s.largest_army?"checked":""}></div>
+      <div><input id="eg-lr-${c}" type="checkbox" ${s.longest_road?"checked":""}></div>
+      <div><input id="eg-vp-${c}" type="number" min="0" max="5" value="${s.vp_cards}" style="width:60px"></div>
+      <div><input id="eg-tot-${c}" type="number" min="0" max="20" value="${s.victory_points}" style="width:60px"></div>`;
+  });
+  html += `</div>`;
+  return html;
+}
+
+function editorHtml() {
+  if (mode === "tiles" && selectedTile != null) {
+    const [res, num] = tiles[selectedTile];
+    const resChips = RESOURCES.map(r =>
+      `<span class="chip res-${r} ${r===res?"on":""}" onclick="setTileResource('${r}')">${r}</span>`
+    ).join("");
+    const numChips = NUMBERS.map(n =>
+      `<span class="chip ${n===num?"on":""}" onclick="setTileNumber(${n})" ${res==="desert"?"style=\"opacity:.35;pointer-events:none\"":""}>${n}</span>`
+    ).join("");
+    return `<div class="editor"><h4>Hex ${selectedTile + 1}</h4><div>${resChips}</div><div style="margin-top:6px">${numChips}</div></div>`;
+  }
+  if (mode === "ports") {
+    let body = `<div class="muted">Placed ${ports.length}/${MAX_PORTS}. Click any coastal mark.</div>
+      <div class="row"><button class="btn secondary small" onclick="clearAllHarbors()">Clear all harbours</button></div>`;
+    if (selectedSlot != null) {
+      const placed = portAtSlot(selectedSlot);
+      const meta = slotMeta(selectedSlot);
+      const chips = PORT_TYPES.map(p => {
+        const cls = p === "3:1" ? "port-31" : `port-${p}`;
+        return `<span class="chip ${cls} ${placed && placed.label===p?"on":""}" onclick="setHarborType('${p}')">${p}</span>`;
+      }).join("");
+      body += `<div class="editor"><h4>Spot ${selectedSlot}${meta?.standard ? " (standard)" : ""}</h4><div>${chips}</div>
+        ${placed ? `<button class="btn danger small" onclick="clearHarbor()">Remove</button>` : ""}</div>`;
+    }
+    return body;
+  }
+  if (mode === "final") {
+    const colorChips = seats.map(c =>
+      `<span class="chip ${c===pieceColor?"on":""}" style="background:${PLAYER_COLORS[c]};color:${c==="WHITE"?"#1b2631":"#fff"}" onclick="setPieceColor('${c}')">${c}</span>`
+    ).join("");
+    return `<div class="editor">
+      <h4>Final board — paint what was built</h4>
+      <div class="muted">Opening snake is seeded. Road: click a settlement (or empty corner), then a yellow edge. You can start from existing houses.</div>
+      <div style="margin-top:6px"><b>Color:</b> ${colorChips}</div>
+      <div style="margin-top:6px"><b>Piece:</b>
+        <button class="btn secondary small ${pieceKind==="road"?"active":""}" onclick="setPieceKind('road')">Road</button>
+        <button class="btn secondary small ${pieceKind==="settlement"?"active":""}" onclick="setPieceKind('settlement')">Settlement</button>
+        <button class="btn secondary small ${pieceKind==="city"?"active":""}" onclick="setPieceKind('city')">City</button>
+        <button class="btn danger small ${pieceKind==="erase"?"active":""}" onclick="setPieceKind('erase')">Erase</button>
+      </div>
+      <div class="muted" style="margin-top:6px">Buildings ${progress.buildings.length} · Roads ${progress.roads.length} · Order steps ${(progress.build_order||[]).length}${roadFrom!=null?` · road from ${roadFrom}`:""}</div>
+      <div style="margin-top:8px"><b>Build order (priorities)</b><div class="muted">Paint each settle and each city upgrade in chronological order. Cities are their own steps (e.g. settle 22 → settle 5 → city 22). Numbers on pieces = that player's step when last built/upgraded (C = city).</div>${buildOrderHtml()}</div>
+      <div class="row" style="margin-top:6px">
+        <button class="btn secondary small" onclick="undoLastBuild()">Undo last settle/city</button>
+        <button class="btn secondary small" onclick="clearProgressExtras()">Reset extras (keep opens)</button>
+      </div>
+    </div>`;
+  }
+  return "";
+}
+
+function casePayload() {
+  rememberForm();
+  ensureBuildOrder();
+  return {
+    tiles, ports, seats,
+    opening: opening.map(o => ({ settlement: o.settlement, road: o.road })),
+    settlements: settlements(),
+    progress: {
+      buildings: progress.buildings,
+      roads: progress.roads,
+      build_order: progress.build_order,
+    },
+    endgame,
+    round1_games: round1Val,
+    round2_games: round2Val,
+    round2_top: 4,
+    sim_picks: simPicks.length ? simPicks : [1,2,3,4,5,6,7,8],
+    checkpoint_every: checkpointEveryVal,
+    prior_picks: priorPicks,
+    resume_state: resumeState,
+    games_done: gamesDoneVal,
+    games: round1Val, // legacy smoke-test field
+    id: caseIdVal || null,
+    note: noteVal || null,
+  };
+}
+function clearResume() {
+  priorPicks = [];
+  resumeState = null;
+  gamesDoneVal = 0;
+  renderPanel();
+}
+window.clearResume = clearResume;
+function canResume() {
+  return !!(resumeState || (priorPicks && priorPicks.length));
+}
+
+function renderPanel(extra) {
+  rememberForm();
+  const snakeLine = opening.map((o, i) => {
+    const seat = seats[SNAKE[i]];
+    return `<span class="swatch" style="background:${PLAYER_COLORS[seat]}"></span>pick ${i+1}: settle ${o.settlement} · road ${o.road[0]}–${o.road[1]} (${seat})`;
+  }).join("<br>") || "<span class='muted'>none yet</span>";
+  const pending = pendingSettle != null
+    ? `<div class="okmsg">Pick ${opening.length+1}: settlement ${pendingSettle} placed — click a yellow road</div>`
+    : "";
+  const canSave = opening.length === 8 && ports.length === MAX_PORTS && opening.every(o => o.road);
+
+  let html = `
+    <h3>Board</h3>
+    <div class="row">
+      <button class="btn secondary" onclick="loadTemplate()">Random starter board</button>
+      <button class="btn secondary" onclick="preview()">Validate map</button>
+    </div>
+    <div class="mode">
+      <b>Edit mode:</b>
+      <button class="btn secondary ${mode==="tiles"?"active":""}" onclick="setMode('tiles')">Tiles</button>
+      <button class="btn secondary ${mode==="ports"?"active":""}" onclick="setMode('ports')">Ports</button>
+      <button class="btn secondary ${mode==="settle"?"active":""}" onclick="setMode('settle')">Opening snake</button>
+      <button class="btn secondary ${mode==="final"?"active":""}" onclick="setMode('final')">Final board</button>
+      <div class="muted" style="margin-top:6px">Snake: click settle, then its road (×8). Then paint the rest of the game and endgame stats.</div>
+    </div>
+    ${editorHtml()}
+    <h3>Seat order (player 1 → 4)</h3>
+    <div class="row">${seatSelects()}</div>
+    <h3>Opening snake (${opening.length}/8 settle+road)</h3>
+    ${pending}
+    <div>${snakeLine}</div>
+    <div class="row">
+      <button class="btn secondary" onclick="undoSettle()" ${opening.length||pendingSettle!=null?"":"disabled"}>Undo</button>
+      <button class="btn secondary" onclick="clearSettles()">Clear</button>
+    </div>
+    ${endgameHtml()}
+    <h3>Save master board</h3>
+    <div class="muted">Writes to <code>master_boards.jsonl</code> so you can reload later and compare bots vs this human line.</div>
+    <div class="row">
+      Case id <input id="caseid" type="text" placeholder="e.g. wc-2024-g3" value="${esc(caseIdVal)}" style="width:160px">
+      Note <input id="casenote" type="text" placeholder="optional" value="${esc(noteVal)}" style="width:200px">
+    </div>
+    <div class="row">
+      Round&nbsp;1 games/corner <input id="round1" type="number" min="1" max="2000" value="${round1Val}" style="width:70px">
+      Round&nbsp;2 extra (top&nbsp;4) <input id="round2" type="number" min="0" max="5000" value="${round2Val}" style="width:70px">
+      Autosave every <input id="checkpoint" type="number" min="0" max="100000" value="${checkpointEveryVal}" style="width:70px"> games
+    </div>
+    <div style="margin-top:8px"><b>Simulate picks</b>
+      <div class="muted">Unchecked picks still place the human line (board stays correct) but skip bot sims. One seat = two snake picks.</div>
+      <div class="row" style="margin-top:4px">
+        ${[1,2,3,4,5,6,7,8].map(p => {
+          const seat = seats[SNAKE[p-1]];
+          const on = simPicks.includes(p);
+          return `<label style="margin-right:8px"><input type="checkbox" id="simp-${p}" ${on?"checked":""} onchange="toggleSimPick(${p}, this.checked)"> ${p} <span class="swatch" style="background:${PLAYER_COLORS[seat]}"></span></label>`;
+        }).join("")}
+      </div>
+      <div class="row" style="margin-top:4px">
+        <button class="btn secondary small" onclick="setSimAll()">All 8</button>
+        ${seats.map((c,i) => `<button class="btn secondary small" onclick="setSimSeat(${i})">${c} (picks ${[1,2,3,4,5,6,7,8].filter(p=>SNAKE[p-1]===i).join("+")})</button>`).join("")}
+      </div>
+    </div>
+    <div class="muted">Sim: shortlist Round 1, then top 4 (+ human) Round 2. Autosave appends checkpoints to master_boards.jsonl (0 = off). Load a checkpoint then <b>Resume</b> to continue mid-pick / remaining picks.</div>
+    ${canResume() ? `<div class="okmsg">Resume ready: ${priorPicks.length} finished pick(s)${resumeState ? `, mid-pick ${resumeState.pick} @ ${gamesDoneVal||resumeState.games_done_total||"?"} games` : ""}. <button class="btn secondary small" onclick="clearResume()">Clear resume</button></div>` : ""}
+    <button class="btn" onclick="saveCase()" ${canSave?"":"disabled"}>Save master board</button>
+    <button class="btn secondary" onclick="runCal(false)" ${canSave&&simPicks.length?"":"disabled"}>Run selected sims + save</button>
+    <button class="btn" onclick="runCal(true)" ${canSave&&simPicks.length&&canResume()?"":"disabled"}>Resume from checkpoint</button>
+  `;
+  if (flash) html += `<div class="${flash.kind==="ok"?"okmsg":"err"}">${esc(flash.text)}</div>`;
+  if (extra) html += extra;
+  html += `<h3>Saved master boards</h3><div id="hist" class="muted">…</div>`;
+  panel.innerHTML = html;
+  loadHistory();
+  saveDraft();
+}
+
+async function loadTemplate(fresh = true) {
+  panel.innerHTML = '<span class="spinner"></span>Loading board…';
+  draftReady = false;
+  if (fresh) clearDraft();
+  selectedTile = null; selectedSlot = null; flash = null; roadFrom = null; pendingSettle = null;
+  progress = emptyProgress();
+  endgame = blankEndgame();
+  opening = [];
+  priorPicks = []; resumeState = null; gamesDoneVal = 0;
+  const data = await api("/api/calibrate/template");
+  tiles = data.tiles;
+  harborSlots = data.harbor_slots || [];
+  ports = normalizePorts(data.ports);
+  seats = data.seats || [...COLORS];
+  geometry = data.geometry;
+  geometry.node_info = data.nodes;
+  rebuildEdgeSet();
+  mode = "tiles";
+  draftReady = true;
+  drawBoard();
+  renderPanel();
+  saveDraft();
+}
+
+function applyLoadedEntry(entry) {
+  tiles = entry.tiles;
+  ports = normalizePorts(entry.ports);
+  seats = entry.seat_colors || (entry.seats || []).map(s => (s.match(/\(([^)]+)\)/) || [,""])[1]).filter(Boolean);
+  if (seats.length !== 4) seats = [...COLORS];
+  opening = (entry.opening || []).map(o => ({
+    settlement: o.settlement,
+    road: o.road ? [...o.road] : null,
+  })).filter(o => o.road);
+  if (!opening.length && entry.settlements) {
+    flash = { kind: "err", text: "Loaded case has no opening roads — re-enter roads before saving again" };
+  }
+  progress = {
+    buildings: (entry.progress && entry.progress.buildings) || [],
+    roads: (entry.progress && entry.progress.roads) || [],
+    build_order: (entry.progress && entry.progress.build_order) || [],
+  };
+  endgame = blankEndgame();
+  if (entry.endgame) {
+    for (const c of Object.keys(entry.endgame)) endgame[c] = { ...endgame[c], ...entry.endgame[c] };
+  }
+  caseIdVal = entry.id || "";
+  noteVal = entry.note || "";
+  if (entry.round1_games != null) round1Val = entry.round1_games;
+  if (entry.round2_games != null) round2Val = entry.round2_games;
+  if (entry.checkpoint_every != null) checkpointEveryVal = entry.checkpoint_every;
+  if (Array.isArray(entry.sim_picks) && entry.sim_picks.length) simPicks = entry.sim_picks.map(Number);
+  priorPicks = Array.isArray(entry.picks) ? entry.picks : [];
+  resumeState = entry.resume_state || null;
+  gamesDoneVal = entry.games_done || 0;
+  geometry = entry.geometry;
+  rebuildEdgeSet();
+  pendingSettle = null;
+  mode = "final";
+  seedProgressFromSnake();
+  if (entry.partial || resumeState || priorPicks.length) {
+    flash = {
+      kind: "ok",
+      text: entry.partial
+        ? `Loaded checkpoint (${gamesDoneVal} games) — click Resume from checkpoint`
+        : `Loaded case with ${priorPicks.length} sim pick(s)`,
+    };
+  }
+}
+
+async function preview() {
+  rememberForm();
+  const data = await api("/api/calibrate/preview", { tiles, ports, seats });
+  if (!data.ok) { flash = { kind: "err", text: data.error }; renderPanel(); return; }
+  tiles = data.tiles;
+  ports = normalizePorts(data.ports);
+  harborSlots = data.harbor_slots || harborSlots;
+  seats = data.seats;
+  geometry = data.geometry;
+  rebuildEdgeSet();
+  flash = { kind: "ok", text: `Board OK · ${ports.length} harbours` };
+  drawBoard(); renderPanel();
+}
+
+async function saveCase() {
+  if (opening.length !== 8 || ports.length !== MAX_PORTS) return;
+  seedProgressFromSnake();
+  const res = await api("/api/calibrate/save", casePayload());
+  if (!res.ok) { flash = { kind: "err", text: res.error }; renderPanel(); return; }
+  flash = { kind: "ok", text: `Saved master board ${res.id} → master_boards.jsonl (reloadable)` };
+  renderPanel();
+}
+
+async function loadCase(id) {
+  panel.innerHTML = `<span class="spinner"></span>Loading ${esc(id)}…`;
+  const res = await api(`/api/calibrate/case?id=${encodeURIComponent(id)}`);
+  if (!res.ok) { flash = { kind: "err", text: res.error }; renderPanel(); return; }
+  // Need harbor slot catalog for port editing
+  const tmpl = await api("/api/calibrate/template");
+  harborSlots = tmpl.harbor_slots || harborSlots;
+  applyLoadedEntry(res.entry);
+  const prev = await api("/api/calibrate/preview", { tiles, ports, seats });
+  if (prev.ok) {
+    tiles = prev.tiles; ports = normalizePorts(prev.ports); seats = prev.seats;
+    geometry = prev.geometry; harborSlots = prev.harbor_slots || harborSlots;
+    rebuildEdgeSet();
+  }
+  flash = { kind: "ok", text: `Loaded master board ${id}` };
+  drawBoard();
+  renderPanel();
+}
+window.loadCase = loadCase;
+
+async function runCal(resume = false) {
+  if (opening.length !== 8 || ports.length !== MAX_PORTS) return;
+  seedProgressFromSnake();
+  flash = null;
+  if (!resume) {
+    priorPicks = [];
+    resumeState = null;
+    gamesDoneVal = 0;
+  } else if (!canResume()) {
+    flash = { kind: "err", text: "Nothing to resume — load a checkpoint first" };
+    renderPanel();
+    return;
+  }
+  const prev = await api("/api/calibrate/preview", { tiles, ports, seats });
+  if (!prev.ok) { flash = { kind: "err", text: prev.error }; renderPanel(); return; }
+  tiles = prev.tiles; ports = normalizePorts(prev.ports); seats = prev.seats; geometry = prev.geometry;
+  harborSlots = prev.harbor_slots || harborSlots;
+  rebuildEdgeSet();
+  drawBoard();
+  const start = await api("/api/calibrate/run", casePayload());
+  if (start.status === "error") { flash = { kind: "err", text: start.error }; renderPanel(); return; }
+  renderPanel(`<div id="cal-run-status"><span class="spinner"></span>${esc(start.message || "running…")}</div>`);
+  if (pollTimer) clearInterval(pollTimer);
+  pollTimer = setInterval(() => { if (!pollStatus.inFlight) pollStatus(); }, 1500);
+}
+
+async function pollStatus() {
+  if (pollStatus.inFlight) return;
+  pollStatus.inFlight = true;
+  try {
+    const st = await api("/api/calibrate/status");
+    if (st.status === "running") {
+      // Update status line only — avoid full panel rebuild (and history fetch) every tick.
+      const box = document.getElementById("cal-run-status");
+      const text = `${st.message || "running…"} (pick ${st.pick || "?"})`;
+      if (box) box.textContent = text;
+      else renderPanel(`<div id="cal-run-status"><span class="spinner"></span>${esc(text)}</div>`);
+      return;
+    }
+    clearInterval(pollTimer); pollTimer = null;
+    if (st.status === "error") { flash = { kind: "err", text: st.error || st.message }; renderPanel(); return; }
+    if (st.status === "ready" && st.result) {
+      flash = null;
+      renderPanel(resultsHtml(st.result));
+      drawResultsOnBoard(st.result);
+    }
+  } catch (_) {
+    /* server busy — keep polling */
+  } finally {
+    pollStatus.inFlight = false;
+  }
+}
+pollStatus.inFlight = false;
+
+function drawResultsOnBoard(result) {
+  drawBoard();
+  if (!geometry) return;
+  const overlay = el("g", {}, svg);
+  for (const p of result.picks || []) {
+    const xy = geometry.nodes[String(p.human_node)];
+    if (!xy) continue;
+    el("text", { x: xy[0], y: xy[1] - 14, "font-size": 10, "font-weight": "bold", fill: "#f9e79f", "text-anchor": "middle" },
+      overlay, `#${p.human_rank}`);
+  }
+}
+
+function resultsHtml(r) {
+  let html = `<div class="okmsg">Done — case ${esc(r.id)} · saved with progress/endgame to calibration_history.jsonl</div>`;
+  if (r.progress) {
+    html += `<div class="muted">Final board: ${(r.progress.buildings||[]).length} buildings, ${(r.progress.roads||[]).length} roads</div>`;
+  }
+  html += `<h3>Per-pick summary</h3><table><tr><th>Pick</th><th>Seat</th><th>Human</th><th>Rank</th><th>Score</th><th>Win</th><th>Sim best</th><th>Best score</th></tr>`;
+  for (const p of r.picks || []) {
+    html += `<tr class="human"><td>${p.pick}</td><td>${esc(p.player)}</td><td>${p.human_node}</td>
+      <td>${p.human_rank}/${p.candidates.length}</td><td>${p.human_score.toFixed(3)}</td><td>${pct(p.human_win)}</td>
+      <td>${p.master_node}</td><td>${p.master_score.toFixed(3)}</td></tr>`;
+  }
+  html += `</table>`;
+  for (const p of r.picks || []) {
+    html += `<h3>Pick ${p.pick} — ${esc(p.player)} · human ${p.human_node} (rank ${p.human_rank})</h3>
+      <table><tr><th>Node</th><th>Score</th><th>Win</th><th>Games</th><th>Dots</th><th>Tiles</th><th>Tags</th></tr>`;
+    for (const c of p.candidates) {
+      const cls = c.human ? "human" : (c.master ? "master" : "");
+      html += `<tr class="${cls}"><td>${c.node}${c.human?" ★":""}${c.master && !c.human?" (sim best)":""}</td>
+        <td>${c.score.toFixed(3)}</td><td>${pct(c.win)}</td><td>${c.games}</td><td>${c.dots}</td>
+        <td>${esc(c.tiles)}</td><td>${esc((c.tags||[]).join(", "))}</td></tr>`;
+    }
+    html += `</table>`;
+  }
+  return html;
+}
+
+async function loadHistory() {
+  const box = document.getElementById("hist");
+  if (!box) return;
+  const data = await api("/api/calibrate/history");
+  if (!data.cases || !data.cases.length) { box.textContent = "No saved master boards yet."; return; }
+  box.innerHTML = data.cases.map(c => {
+    const prog = `opens ${c.opening_roads||0}/8 · board b${c.buildings||0}/r${c.roads||0} · order ${c.build_order||0}`;
+    const note = c.note ? ` — ${esc(c.note)}` : "";
+    const simBits = [
+      c.sim_picks ? `${c.sim_picks} sim results` : null,
+      c.sim_pick_nums && c.sim_pick_nums.length ? `picks [${c.sim_pick_nums.join(",")}]` : null,
+      c.partial ? `partial @ ${c.games_done||"?"}g` : null,
+    ].filter(Boolean).join(" · ");
+    return `<div style="margin:6px 0">
+      <b>${esc(c.id || c.time)}</b>${note}<br>
+      <span class="muted">${esc(prog)}${simBits ? ` · ${esc(simBits)}` : ""}</span>
+      <button class="btn secondary small" onclick="loadCase('${esc(c.id)}')">Load</button>
+    </div>`;
+  }).join("");
+}
+
+window.addEventListener("beforeunload", () => { rememberForm(); saveDraft(); });
+
+async function boot() {
+  const d = readDraft();
+  if (d && d.geometry && d.geometry.nodes && d.tiles && d.tiles.length) {
+    if (!d.harborSlots || !d.harborSlots.length) {
+      try {
+        const data = await api("/api/calibrate/template");
+        d.harborSlots = data.harbor_slots || [];
+      } catch (_) {}
+    }
+    applyDraft(d);
+    draftReady = true;
+    drawBoard();
+    renderPanel();
+    return;
+  }
+  await loadTemplate(false);
+}
+boot();
+</script>
+</body>
+</html>

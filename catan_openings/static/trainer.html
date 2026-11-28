@@ -1,0 +1,472 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Catan master placement trainer</title>
+<style>
+  * { box-sizing: border-box; }
+  body { background: #1b4f72; font-family: Arial, sans-serif; color: #fff; margin: 0;
+         display: flex; flex-wrap: wrap; gap: 24px; padding: 20px; align-items: flex-start; min-height: 100vh; }
+  #left { flex: 0 0 auto; }
+  h2 { margin: 0 0 10px; font-size: 20px; }
+  .board-container { background: #24658c; border-radius: 30px; padding: 16px;
+                     box-shadow: 0 15px 35px rgba(0,0,0,0.4); border: 4px solid #154360; }
+  #panel { flex: 1 1 480px; max-width: 720px; background: #154360; border: 3px solid #24658c;
+           border-radius: 18px; padding: 18px; font-size: 14px; line-height: 1.45; }
+  #panel h3 { margin: 14px 0 6px; font-size: 15px; color: #f39c12; border-bottom: 1px solid #2980b9; padding-bottom: 3px; }
+  #panel h3:first-child { margin-top: 0; }
+  #panel ul { margin: 4px 0; padding-left: 18px; }
+  #panel li { margin: 3px 0; }
+  .turn { font-size: 18px; font-weight: bold; margin-bottom: 4px; }
+  .swatch { display: inline-block; width: 14px; height: 14px; border-radius: 3px; border: 2px solid #1b2631; vertical-align: -2px; margin-right: 4px; }
+  .muted { color: #aed6f1; font-size: 12px; }
+  .btn { background: #f39c12; color: #1b2631; border: 0; border-radius: 8px; padding: 9px 16px;
+         font-weight: bold; font-size: 14px; cursor: pointer; margin: 8px 8px 0 0; }
+  .btn.secondary { background: #5d6d7e; color: #fff; }
+  .btn:disabled { opacity: 0.4; cursor: default; }
+  .verdict { border-radius: 10px; padding: 10px 12px; margin-bottom: 8px; font-weight: bold; }
+  .v-exact { background: #1e8449; } .v-close { background: #b7950b; } .v-wrong { background: #922b21; } .v-skipped { background: #5d6d7e; }
+  .lesson { background: #0e2f44; border-left: 4px solid #f1c40f; padding: 8px 10px; margin-top: 10px; }
+  details { background: #0e2f44; border-radius: 8px; padding: 6px 10px; margin: 6px 0; }
+  summary { cursor: pointer; font-weight: bold; }
+  table { border-collapse: collapse; width: 100%; font-size: 12px; margin-top: 4px; }
+  th, td { text-align: left; padding: 3px 5px; border-bottom: 1px solid #24658c; }
+  th.sortable { cursor: pointer; user-select: none; white-space: nowrap; }
+  th.sortable:hover { color: #f9e79f; }
+  th.sorted-asc::after { content: " ▲"; font-size: 10px; }
+  th.sorted-desc::after { content: " ▼"; font-size: 10px; }
+  tr.master td { color: #f9e79f; font-weight: bold; }
+  tr.champ td { background: rgba(243, 156, 18, 0.12); }
+  tr.yours td { color: #aed6f1; font-weight: bold; }
+  .grade-sim-wrap { max-height: 280px; overflow: auto; margin-top: 6px; }
+  .spinner { display: inline-block; width: 14px; height: 14px; border: 3px solid #aed6f1; border-top-color: transparent;
+             border-radius: 50%; animation: spin 1s linear infinite; vertical-align: -3px; margin-right: 6px; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .legal { cursor: pointer; }
+  .legal:hover { fill: #f9e79f; opacity: 1; }
+  .road-option { cursor: pointer; }
+  .road-option:hover { stroke: #f9e79f; }
+</style>
+</head>
+<body>
+<div id="left">
+  <h2 id="title">Catan master placement trainer</h2>
+  <p class="muted" style="margin:0 0 8px"><a href="/calibrate" style="color:#f9e79f">Human-line calibration</a></p>
+  <div class="board-container">
+    <svg id="board" width="660" height="560" viewBox="60 -20 620 560"></svg>
+  </div>
+  <label class="muted" style="display:block; margin-top:8px; cursor:pointer;">
+    <input type="checkbox" id="shownums" onchange="showNumbers()"> Show all node numbers
+  </label>
+  <label class="muted" style="display:block; margin-top:4px; cursor:pointer;">
+    <input type="checkbox" id="showdots" onchange="showDots()"> Show dot totals
+  </label>
+</div>
+<div id="panel"><span class="spinner"></span>Loading...</div>
+<script>
+const NS = "http://www.w3.org/2000/svg";
+const svg = document.getElementById("board");
+const panel = document.getElementById("panel");
+let S = null, drawnBoard = null, sel = { node: null, road: null, roads: [] }, R = null;
+let layers = {};
+
+async function api(path, body) {
+  const opts = body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
+  const r = await fetch(path, opts);
+  return r.json();
+}
+function el(tag, attrs, parent, text) {
+  const e = document.createElementNS(NS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (text !== undefined) e.textContent = text;
+  if (parent) parent.appendChild(e);
+  return e;
+}
+function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
+function pct(x) { return Math.round(x * 100) + "%"; }
+function pos(n) { return S.geometry.nodes[String(n)]; }
+function clear(g) { while (g.firstChild) g.removeChild(g.firstChild); }
+
+function drawBase(geo) {
+  clear(svg);
+  const defs = el("defs", {}, svg);
+  el("polygon", { id: "hex", points: "50,0 100,28.87 100,86.6 50,115.47 0,86.6 0,28.87" }, defs);
+  const base = el("g", {}, svg);
+  for (const t of geo.tiles) {
+    const g = el("g", { transform: `translate(${t.x},${t.y})` }, base);
+    el("use", { href: "#hex", fill: t.fill, stroke: "#154360", "stroke-width": 2.5 }, g);
+    if (t.number) {
+      const red = t.number === 6 || t.number === 8;
+      el("circle", { cx: 50, cy: 57.73, r: 20, fill: "#fdfefe", stroke: red ? "#c0392b" : "#b9770e", "stroke-width": 2 }, g);
+      el("text", { x: 50, y: 63, "font-size": red ? 18 : 16, "font-weight": "bold", fill: red ? "#c0392b" : "#2c3e50", "text-anchor": "middle" }, g, t.number);
+      const d = 6 - Math.abs(7 - t.number);
+      el("text", { x: 50, y: 74, "font-size": 8, fill: red ? "#c0392b" : "#2c3e50", "text-anchor": "middle" }, g, "•".repeat(d));
+    } else {
+      el("text", { x: 50, y: 63, "font-size": 13, "font-weight": "bold", fill: "#5b4606", "text-anchor": "middle" }, g, "Desert");
+    }
+  }
+  for (const p of geo.ports) {
+    el("circle", { cx: p.x, cy: p.y, r: 14, fill: p.color, stroke: "#fff", "stroke-width": 2 }, base);
+    el("text", { x: p.x, y: p.y + 4, "font-size": 9, "font-weight": "bold", fill: "#fff", "text-anchor": "middle" }, base, p.short);
+  }
+  for (const name of ["roads", "marks", "buildings", "labels", "numbers", "dots", "hover", "click", "tip"]) layers[name] = el("g", {}, svg);
+  for (const [id, [x, y]] of Object.entries(geo.nodes)) {
+    el("text", { x: x, y: y + 4, "font-size": 10, "font-weight": "bold", fill: "#fff", stroke: "#1b2631", "stroke-width": 3,
+                 "paint-order": "stroke", "text-anchor": "middle" }, layers.numbers, id);
+    const info = geo.node_info && geo.node_info[id];
+    if (info) {
+      el("text", { x: x, y: y - 8, "font-size": 9, "font-weight": "bold", fill: "#f9e79f", stroke: "#1b2631",
+                   "stroke-width": 3, "paint-order": "stroke", "text-anchor": "middle" }, layers.dots, String(info.dots));
+    }
+    const hit = el("circle", { cx: x, cy: y, r: 11, fill: "#000", "fill-opacity": 0 }, layers.hover);
+    hoverTip(hit, Number(id));
+  }
+  showNumbers();
+  showDots();
+}
+
+function hoverTip(target, n) {
+  target.addEventListener("mouseenter", () => {
+    clear(layers.tip);
+    const [x, y] = pos(n);
+    el("rect", { x: x - 17, y: y + 12, width: 34, height: 16, rx: 4, fill: "#f9e79f", stroke: "#1b2631", "stroke-width": 1.5 }, layers.tip);
+    el("text", { x: x, y: y + 24, "font-size": 11, "font-weight": "bold", fill: "#1b2631", "text-anchor": "middle" }, layers.tip, n);
+  });
+  target.addEventListener("mouseleave", () => clear(layers.tip));
+}
+function showNumbers() {
+  if (layers.numbers) layers.numbers.style.display = document.getElementById("shownums").checked ? "" : "none";
+}
+function showDots() {
+  if (layers.dots) layers.dots.style.display = document.getElementById("showdots").checked ? "" : "none";
+}
+
+function road(layer, edge, color, opts = {}) {
+  const [a, b] = edge.map(pos);
+  if (opts.outline !== false) el("line", { x1: a[0], y1: a[1], x2: b[0], y2: b[1], stroke: "#1b2631", "stroke-width": (opts.width || 7) + 4, "stroke-linecap": "round" }, layer);
+  return el("line", { x1: a[0], y1: a[1], x2: b[0], y2: b[1], stroke: color, "stroke-width": opts.width || 7, "stroke-linecap": "round", "stroke-dasharray": opts.dash || "" }, layer);
+}
+function house(layer, node, color) {
+  const [x, y] = pos(node);
+  el("rect", { x: x - 9, y: y - 9, width: 18, height: 18, rx: 3, fill: color, stroke: "#1b2631", "stroke-width": 2.5 }, layer);
+}
+function ring(layer, node, color, opts = {}) {
+  const [x, y] = pos(node);
+  const c = el("circle", { cx: x, cy: y, r: opts.r || 14, fill: "none", stroke: color, "stroke-width": opts.width || 4, "stroke-dasharray": opts.dash || "" }, layer);
+  if (opts.pulse) el("animate", { attributeName: "r", values: "12;18;12", dur: "1.4s", repeatCount: "indefinite" }, c);
+}
+function label(node, text, color) {
+  const [x, y] = pos(node);
+  el("rect", { x: x - 20, y: y - 30, width: 40, height: 15, rx: 4, fill: "#1b2631", opacity: 0.9 }, layers.labels);
+  el("text", { x: x, y: y - 19, "font-size": 10, "font-weight": "bold", fill: color || "#f9e79f", "text-anchor": "middle" }, layers.labels, text);
+}
+function drawPlacements() {
+  for (const k of ["roads", "marks", "buildings", "labels", "click"]) clear(layers[k]);
+  for (const r of S.roads) road(layers.roads, r.edge, r.color);
+  for (const b of S.buildings) house(layers.buildings, b.node, b.color);
+}
+function nodeTitle(n) {
+  const i = S.geometry.node_info[String(n)];
+  return `node ${n}: ${i.tiles} (${i.dots} dots)` + (i.port ? `, port ${i.port}` : "");
+}
+
+function header() {
+  const seats = S.seats.map(s => `<span class="swatch" style="background:${s.color}"></span>${esc(s.label)}`).join(" &nbsp; ");
+  const supply = Object.entries(S.supply)
+    .sort((a, b) => b[1] - a[1])
+    .map(([r, d]) => S.scarce.includes(r) ? `<b>${r} ${d}</b>` : `${r} ${d}`).join(" · ");
+  return `<div class="muted">Board ${S.board_number} · research mode (no guessing)</div>
+          <div class="muted">${seats}</div>
+          <div class="muted">Board supply (dots): ${supply} — scarce in bold</div>`;
+}
+
+async function load() {
+  try {
+    S = await api("/api/state");
+  } catch (_err) {
+    panel.innerHTML = `<span class="spinner"></span>Could not reach the server — retrying…`;
+    setTimeout(load, 1000);
+    return;
+  }
+  if (!S.ready) { panel.innerHTML = `<span class="spinner"></span>${esc(S.status)}`; setTimeout(load, 1000); return; }
+  if (drawnBoard !== S.board_number) { drawBase(S.geometry); drawnBoard = S.board_number; }
+  document.getElementById("title").textContent = `Board ${S.board_number}`;
+  if (S.phase === "guess") { sel = { node: null, road: null, roads: [] }; renderGuess(); }
+  else if (S.phase === "result") { pollResult(); }
+  else renderSummary();
+}
+
+function renderGuess() {
+  drawPlacements();
+  const which = S.round === 1 ? "first" : "second";
+  for (const n of S.legal) {
+    const [x, y] = pos(n);
+    const c = el("circle", { cx: x, cy: y, r: 7, fill: "#ffffff", opacity: 0.25, stroke: "#1b2631", "stroke-width": 1 }, layers.click);
+    el("title", {}, c, nodeTitle(n));
+    hoverTip(c, n);
+  }
+  panel.innerHTML = `${header()}
+    <h3>Pick ${S.pick}/8</h3>
+    <div class="turn"><span class="swatch" style="background:${S.player_color}"></span>${esc(S.player)}: ${which} settlement + road</div>
+    <div>Research mode: reveal the master pick, then we grade strategies against the simulation.</div>
+    <div class="muted">Hover a corner to see its hexes and dots.</div>
+    <button class="btn" id="reveal">Reveal master pick</button>`;
+  document.getElementById("reveal").onclick = async () => {
+    await api("/api/guess", { node: null, road: null });
+    S.phase = "result";
+    pollResult();
+  };
+}
+
+let pollStatus = "";
+
+async function pollResult() {
+  try {
+    const r = await api("/api/result");
+    if (!r.ready) {
+      pollStatus = r.status || pollStatus;
+      drawPlacements();
+      panel.innerHTML = `${header()}<h3>Pick ${S.pick}/8 · ${esc(S.player)}</h3><span class="spinner"></span>${esc(pollStatus)}
+        <div class="muted">Master pick from full-game simulations with v89w in all 4 seats.</div>`;
+      setTimeout(pollResult, 1000);
+      return;
+    }
+    pollStatus = "";
+    R = r;
+    renderResult();
+  } catch (_err) {
+    panel.innerHTML = `${header()}<h3>Pick ${S.pick}/8 ? ${esc(S.player)}</h3><span class="spinner"></span>${esc(pollStatus || "Waiting for the server?")}
+      <div class="muted">Connection hiccup ? retrying.</div>`;
+    setTimeout(pollResult, 1000);
+  }
+}
+
+function renderResult() {
+  drawPlacements();
+  const m = R.master;
+  road(layers.roads, m.road, "#f1c40f", { dash: "8,5" });
+  house(layers.buildings, m.node, S.player_color);
+  ring(layers.marks, m.node, "#f1c40f", { pulse: true });
+  for (const c of R.candidates) {
+    if (c.finalist) label(c.node, pct(c.win), "#f9e79f");
+  }
+
+  // Old explain bullets kept off the page during strategy research:
+  // const list = items => `<ul>${items.map(i => `<li>${esc(i)}</li>`).join("")}</ul>`;
+  // ... R.why / R.road_why ...
+  const rows = R.candidates.map(c => {
+    const cls = c.node === m.node ? "master" : "";
+    const result = c.node === m.node ? "master pick"
+                 : c.tied ? "tied with master" : c.finalist ? "finalist, behind" : `dropped after ${c.games} games`;
+    const fin = c.finish
+      ? `C${c.finish.avg_cities} S${c.finish.avg_settlements} LR${Math.round(c.finish.longest_road_rate*100)}% A${Math.round(c.finish.largest_army_rate*100)}%`
+      : "";
+    return `<tr class="${cls}"><td>${c.node}</td><td>${c.dots}</td><td>${(c.score * 100).toFixed(0)}</td><td>${pct(c.win)} ±${pct(c.margin)}</td><td>${c.avg_vp.toFixed(1)}</td><td>${c.games}</td><td>${esc(result)}</td><td class="muted">${esc(fin)}</td><td>${c.port === "-" ? "" : esc(c.port)}</td><td>${esc(c.tiles)}</td><td>${esc(c.tags.join(", "))}</td></tr>`;
+  }).join("");
+  const last = R.pick >= 8;
+  const strat = R.strategies || null;
+  let stratHtml = `<div class="muted">No strategy grades on this pick (older log).</div>`;
+  if (strat) {
+    const order = ["scarce", "ows", "city", "wheat_engine", "army", "settlement", "wood_brick", "port"];
+    const sims = {};
+    for (const c of R.candidates) sims[c.node] = c;
+    const featLine = (feats) => {
+      if (!feats) return "";
+      return Object.entries(feats).map(([k, v]) => `${k}=${Number(v).toFixed(2)}`).join(" · ");
+    };
+    const lines = order.map(name => {
+      const s = strat.strategies[name];
+      if (!s) return "";
+      const ch = s.champion;
+      if (!ch) return `<li><b>${esc(s.label)}</b>: no eligible corner</li>`;
+      const sim = sims[ch.node];
+      const hit = ch.node === m.node ? " ← master" : "";
+      const win = sim ? `${pct(sim.win)} (${sim.games}g)` : "not simulated";
+      const top = (s.top || []).slice(0, 4).map(t => {
+        const mark = t.node === m.node ? " ←master" : "";
+        return `node ${t.node} grade ${t.grade}${mark}: ${featLine(t.features)}`;
+      }).join("<br>");
+      return `<li><b>${esc(name)}</b> best node ${ch.node} grade ${ch.grade} · sim ${win}${hit}<br>
+        <span class="muted">${esc(ch.note)}</span><br>
+        <span class="muted">features ${esc(featLine(ch.features))}</span>
+        <details><summary class="muted">top corners + features</summary><div class="muted">${top}</div></details>
+      </li>`;
+    }).join("");
+    const fit = Object.entries(strat.master_fit || {}).map(([name, f]) => {
+      if (!f.eligible) return `${name}: not eligible`;
+      return `${name}: grade ${f.grade}, rank ${f.rank}/${f.of}`;
+    }).join(" · ");
+    const miss = order.every(name => {
+      const ch = strat.strategies[name] && strat.strategies[name].champion;
+      return !ch || ch.node !== m.node;
+    });
+    // One row per (strategy, eligible node): grade vs sim (sim blank if that node was not played).
+    const gradeSimRows = [];
+    for (const name of order) {
+      const s = strat.strategies[name];
+      if (!s || !s.grades) continue;
+      const champNode = s.champion && s.champion.node;
+      for (const [nodeStr, grade] of Object.entries(s.grades)) {
+        const node = +nodeStr;
+        const sim = sims[node];
+        gradeSimRows.push({
+          strategy: name,
+          node,
+          grade: +grade,
+          win: sim ? sim.win : null,
+          score: sim ? sim.score : null,
+          games: sim ? sim.games : 0,
+          champ: node === champNode,
+          master: node === m.node,
+        });
+      }
+    }
+    const gradeSimBody = gradeSimRows.map(row => {
+      const cls = [row.master ? "master" : "", row.champ ? "champ" : ""].filter(Boolean).join(" ");
+      return `<tr class="${cls}" data-strategy="${esc(row.strategy)}" data-node="${row.node}" data-grade="${row.grade}" data-win="${row.win == null ? "" : row.win}" data-score="${row.score == null ? "" : row.score}" data-games="${row.games}">
+        <td>${esc(row.strategy)}</td><td>${row.node}</td><td>${row.grade.toFixed(1)}</td>
+        <td>${row.win == null ? "—" : pct(row.win)}</td><td>${row.score == null ? "—" : (row.score * 100).toFixed(0)}</td>
+        <td>${row.games || "—"}</td><td>${row.champ ? "champ" : ""}${row.master ? (row.champ ? " · " : "") + "master" : ""}</td></tr>`;
+    }).join("");
+
+    stratHtml = `<div class="muted">supply ${Object.entries(strat.supply || {}).map(([r,d]) => r + " " + d).join(", ")} · lowest ${(strat.lowest || []).join(",") || "—"} · scarce ${(strat.scarce || []).join(",") || "none"}</div>
+      <ul>${lines}</ul>
+      <div class="muted">Master in each strategy: ${esc(fit)}</div>
+      ${miss ? `<div class="verdict v-wrong">MISS: master's corner is no strategy's champion — missing strategy or bad weights.</div>` : `<div class="verdict v-exact">HIT: master matches at least one strategy champion.</div>`}
+      <h3>Grade vs sim</h3>
+      <div class="muted">Every eligible corner’s strategy grade next to its simulation (if we played it). Click a column to sort.</div>
+      <div class="grade-sim-wrap"><table id="grade-sim">
+        <thead><tr>
+          <th class="sortable" data-key="strategy">strategy</th>
+          <th class="sortable" data-key="node">node</th>
+          <th class="sortable" data-key="grade">grade</th>
+          <th class="sortable" data-key="win">sim win</th>
+          <th class="sortable" data-key="score">sim score</th>
+          <th class="sortable" data-key="games">games</th>
+          <th>flag</th>
+        </tr></thead>
+        <tbody>${gradeSimBody}</tbody>
+      </table></div>
+      <div class="muted">After weight edits: <code>strategy_review.py --regress</code>.</div>`;
+  }
+
+  panel.innerHTML = `${header()}
+    <h3>Pick ${R.pick}/8 · ${esc(R.player)}</h3>
+    <div><b>Master pick:</b> node ${m.node} (${esc(m.tiles)}; ${m.dots} dots${m.port !== "-" ? "; port " + esc(m.port) : ""}), road ${m.road[0]}-${m.road[1]}
+      <span class="muted">(gold on the board; win ${pct(R.verdict.master_win)}, ${R.verdict.master_vp.toFixed(1)} VP)</span></div>
+    <h3>Strategies</h3>${stratHtml}
+    <details><summary>All corners tested (same dice; ranked by score)</summary>
+      <table><tr><th>node</th><th>dots</th><th>score</th><th>win</th><th>avg VP</th><th>games</th><th>result</th><th>finish</th><th>port</th><th>hexes</th><th>tested as</th></tr>${rows}</table>
+    </details>
+    <button class="btn" id="next">${last ? "See final setup" : "Next pick"}</button>
+    <button class="btn secondary" id="endboards">5 master wins (end boards)</button>
+    <div id="endboards-status" class="muted" style="margin-top:6px;"></div>`;
+  document.getElementById("next").onclick = async () => { await api("/api/next", {}); load(); };
+  document.getElementById("endboards").onclick = () => startEndBoards();
+  const gradeTable = document.getElementById("grade-sim");
+  if (gradeTable) wireSortableTable(gradeTable);
+  restoreEndBoardsStatus();
+}
+
+function paintEndBoardsStatus(r) {
+  const btn = document.getElementById("endboards");
+  const status = document.getElementById("endboards-status");
+  if (!status) return;
+  if (!r || r.status === "idle") {
+    status.textContent = "";
+    if (btn) btn.disabled = false;
+    return;
+  }
+  if (r.status === "running") {
+    if (btn) btn.disabled = true;
+    status.innerHTML = `<span class="spinner"></span>Master wins ${r.wins || 0}/${r.need || 5} · tried ${r.tried || 0} games (each game is a full playout — progress updates between games)`;
+    return;
+  }
+  if (r.status === "ready") {
+    if (btn) btn.disabled = false;
+    status.innerHTML = `Done: ${r.wins} wins / ${r.tried} games tried. <a href="${r.url}" target="_blank" style="color:#f9e79f;">Open end boards</a>`;
+    return;
+  }
+  if (btn) btn.disabled = false;
+  status.textContent = r.error || "failed";
+}
+
+async function restoreEndBoardsStatus() {
+  try {
+    paintEndBoardsStatus(await api("/api/endboards"));
+  } catch (_err) { /* ignore */ }
+}
+
+async function startEndBoards() {
+  paintEndBoardsStatus({ status: "running", wins: 0, tried: 0, need: 5 });
+  let r = await api("/api/endboards", {});
+  if (r.status === "error") {
+    paintEndBoardsStatus(r);
+    return;
+  }
+  while (r.status === "running") {
+    paintEndBoardsStatus(r);
+    await new Promise(res => setTimeout(res, 1000));
+    r = await api("/api/endboards");
+  }
+  paintEndBoardsStatus(r);
+  if (r.status === "ready" && r.url) window.open(r.url, "_blank");
+}
+
+function wireSortableTable(table) {
+  let sortKey = "grade";
+  let asc = false;
+  const body = table.tBodies[0];
+  const apply = () => {
+    const rows = [...body.rows];
+    rows.sort((a, b) => {
+      const av = a.dataset[sortKey];
+      const bv = b.dataset[sortKey];
+      let cmp;
+      if (sortKey === "strategy") {
+        cmp = (a.dataset.strategy || "").localeCompare(b.dataset.strategy || "");
+      } else {
+        const aMissing = av === "" || av == null;
+        const bMissing = bv === "" || bv == null;
+        // Always push "—" (no sim) to the bottom, whether sorting asc or desc.
+        if (aMissing && bMissing) cmp = 0;
+        else if (aMissing) return 1;
+        else if (bMissing) return -1;
+        else {
+          cmp = Number(av) - Number(bv);
+          if (!asc) cmp = -cmp;
+        }
+      }
+      if (cmp === 0) cmp = Number(a.dataset.node) - Number(b.dataset.node);
+      return sortKey === "strategy" ? (asc ? cmp : -cmp) : cmp;
+    });
+    rows.forEach(r => body.appendChild(r));
+    table.querySelectorAll("th.sortable").forEach(th => {
+      th.classList.remove("sorted-asc", "sorted-desc");
+      if (th.dataset.key === sortKey) th.classList.add(asc ? "sorted-asc" : "sorted-desc");
+    });
+  };
+  table.querySelectorAll("th.sortable").forEach(th => {
+    th.onclick = () => {
+      const key = th.dataset.key;
+      if (sortKey === key) asc = !asc;
+      else { sortKey = key; asc = key === "strategy" || key === "node"; }
+      apply();
+    };
+  });
+  apply();
+}
+
+function renderSummary() {
+  drawPlacements();
+  panel.innerHTML = `${header()}
+    <h3>Final setup ? all master picks</h3>
+    <ul>${S.summary.map(s => `<li>${esc(s)}</li>`).join("")}</ul>
+    <button class="btn" id="new">New board</button>`;
+  document.getElementById("new").onclick = async () => { await api("/api/new", {}); drawnBoard = null; load(); };
+}
+
+load();
+</script>
+</body>
+</html>

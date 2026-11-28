@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+catan_board.html
+catan_last_run.log
+trainer_history.jsonl
+calibration_history.jsonl
+master_boards.jsonl
+calibrate_out.jsonl
+*.pyc
+# Nested upstream clone (see third_party/README.md); Actions fetches it.
+third_party/settlers_of_catan_rl/
+bot_audit_last.txt
+bot_audit_v89.txt
