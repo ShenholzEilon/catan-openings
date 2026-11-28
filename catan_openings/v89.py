@@ -129,18 +129,17 @@ def _ensure_spent_offers() -> None:
 
 
 def _stub_value_net_constants() -> None:
-    """rust_bridge only needs N_FEATURES constants; avoid pulling Intel-XPU torch."""
+    """rust_bridge only needs N_FEATURES constants; avoid torch / gym / catan_env."""
     if "value_net" in sys.modules:
         return
-    import catan_env  # noqa: F401 — after _stub_sb3
-
-    from catan_env import FEATURES
-
+    # Same layout as settlers value_net + catan_env.FEATURES extras (+4 board, +21).
+    meta = json.loads(WEIGHTS_JSON.read_text(encoding="utf-8"))
+    n_features = int(meta["n_features"])
     mod = types.ModuleType("value_net")
-    mod.N_BASE = len(FEATURES)
-    mod.EXTRA_BASE = mod.N_BASE + 4
     mod.N_EXTRA = 21
-    mod.N_FEATURES = mod.EXTRA_BASE + mod.N_EXTRA
+    mod.N_FEATURES = n_features
+    mod.EXTRA_BASE = n_features - mod.N_EXTRA
+    mod.N_BASE = mod.EXTRA_BASE - 4
     sys.modules["value_net"] = mod
 
 
