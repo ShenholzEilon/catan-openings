@@ -37,9 +37,9 @@ on:
         default: "500"
         type: string
       workers:
-        description: Process-pool workers (ubuntu-latest is ~2–4 vCPU)
+        description: Process-pool workers (ubuntu-latest is ~4 vCPU)
         required: true
-        default: "2"
+        default: "4"
         type: string
       resume:
         description: Continue from the latest calibrate-out artifact

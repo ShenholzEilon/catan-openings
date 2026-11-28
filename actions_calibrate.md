@@ -11,7 +11,7 @@ Same headless run as Colab (`calibrate_cli.py`), but the job keeps going without
 | Round 1 | **100** / shortlist corner |
 | Round 2 | **400** extra / top 4 (+ human) |
 | Checkpoint | every **500** playouts |
-| Workers | **2** |
+| Workers | **4** (ubuntu-latest ~4 vCPU) |
 | Job timeout | **350** minutes (hosted max is 6h) |
 
 If the job times out or fails mid-run, re-run with **resume = true** (downloads the latest artifact and continues).
