@@ -184,6 +184,17 @@ def _shortlist(
     return {n: tuple(t) for n, t in tags.items()}
 
 
+def _apply_forced_road(game: Game, node: int, road: tuple[int, int] | list[int]) -> None:
+    """After a settlement at ``node``, place ``road`` if it is still legal."""
+    want = tuple(sorted(int(x) for x in road))
+    roads = [a for a in game.playable_actions if a.action_type == ActionType.BUILD_ROAD]
+    road_action = next((a for a in roads if tuple(sorted(a.value)) == want), None)
+    if road_action is None:
+        legal = sorted(tuple(sorted(a.value)) for a in roads)
+        raise ValueError(f"forced road {want} not legal after settling {node}; legal={legal}")
+    game.execute(road_action)
+
+
 def recommend_pick(
     game: Game,
     sim: Simulator,
@@ -197,6 +208,7 @@ def recommend_pick(
     rng: random.Random | None = None,
     status: Callable[[str], None] | None = None,
     force_nodes: list[int] | None = None,
+    force_roads: dict[int, tuple[int, int] | list[int]] | None = None,
     on_playouts: Callable[[int, dict], None] | None = None,
     resume_state: dict | None = None,
 ) -> PickRecommendation:
@@ -208,6 +220,10 @@ def recommend_pick(
     Calibration can pass ``round1_games`` + ``round2_games``: every shortlist corner
     plays round 1, then the top ``round2_top`` (default 4) plus any ``force_nodes``
     play ``round2_games`` more on fresh dice.
+
+    ``force_roads``: optional ``{node: edge}`` — after forcing that settlement, also place
+    that road before playouts (other candidates still pick roads via the bot). Used so a
+    recorded human line is scored as settle+road, not settle+bot-road.
 
     ``resume_state`` continues a mid-pick calibration checkpoint (same seeds/shortlist/stats).
     ``on_playouts(n, snapshot)`` reports cumulative playouts in this pick plus a resume snapshot.
@@ -278,12 +294,20 @@ def recommend_pick(
         finalists = None
         round1_complete = False
 
+    roads_by_node: dict[int, tuple[int, int] | list[int]] = {}
+    if isinstance(force_roads, dict):
+        roads_by_node = {int(k): v for k, v in force_roads.items()}
+    elif resuming and isinstance(resume_state, dict) and resume_state.get("force_roads"):
+        roads_by_node = {int(k): v for k, v in (resume_state.get("force_roads") or {}).items()}
+
     settle_games = {}
     for node in shortlist:
         if node not in settle_actions:
             raise ValueError(f"resume shortlist node {node} not legal now")
         g = game.copy()
         g.execute(settle_actions[node])
+        if node in roads_by_node:
+            _apply_forced_road(g, node, roads_by_node[node])
         settle_games[node] = g
         stats.setdefault(node, PlayoutStats())
 
@@ -298,6 +322,7 @@ def recommend_pick(
             "tags": {str(n): list(tagged.get(n, ())) for n in shortlist},
             "finalists": list(finals) if finals is not None else None,
             "forced": list(forced),
+            "force_roads": {str(n): list(roads_by_node[n]) for n in roads_by_node if n in settle_games},
             "round1_complete": round1_done,
             "stats": {str(n): stats[n].to_checkpoint() for n in stats},
         }

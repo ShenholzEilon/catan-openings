@@ -64,6 +64,9 @@
   <div class="board-container">
     <svg id="board" width="660" height="560" viewBox="60 -20 620 560"></svg>
   </div>
+  <label class="muted" style="display:block; margin-top:8px; cursor:pointer;">
+    <input type="checkbox" id="shownums" onchange="showNumbers()"> Show all node numbers
+  </label>
   <p class="muted" style="margin-top:8px;">
     Enter a real master game: board → 8 opens (settle+road each) → final pieces → endgame →
     <b>Save master board</b> (reload anytime). Sims are optional later.
@@ -108,6 +111,8 @@ let pieceColor = "RED";
 let roadFrom = null;
 let edgeSet = new Set();
 let draftReady = false; // don't autosave during boot wipe
+let showNodeNums = false;
+let nodeNumsLayer = null;
 function settlements() { return opening.map(o => o.settlement); }
 function emptyProgress() { return { buildings: [], roads: [], build_order: [] }; }
 function draftSnapshot() {
@@ -433,7 +438,9 @@ function drawBoard() {
   }
 
   const nodesG = el("g", {}, svg);
+  const numsG = el("g", { id: "node-nums", style: "pointer-events:none" }, svg);
   const hitG = el("g", {}, svg); // click targets above buildings
+  nodeNumsLayer = numsG;
   const settleList = settlements();
   const buildLabels = mode === "final" ? playerBuildLabels() : {};
   for (const [id, xy] of Object.entries(geometry.nodes)) {
@@ -464,6 +471,12 @@ function drawBoard() {
       el("text", { x: xy[0], y: xy[1]+4, "font-size": 9, "font-weight": "bold", fill: b.color === "WHITE" ? "#1b2631" : "#fff", "text-anchor": "middle" }, nodesG, String(snakeIdx+1));
     }
 
+    el("text", {
+      x: xy[0], y: xy[1] + 4, "font-size": 10, "font-weight": "bold",
+      fill: "#fff", stroke: "#1b2631", "stroke-width": 3, "paint-order": "stroke",
+      "text-anchor": "middle",
+    }, numsG, id);
+
     // Hit targets last so settlements/cities are clickable for roads / edits.
     if (mode === "final") {
       const selected = pieceKind === "road" && roadFrom === n;
@@ -484,7 +497,15 @@ function drawBoard() {
       }
     }
   }
+  showNumbers();
 }
+
+function showNumbers() {
+  const box = document.getElementById("shownums");
+  showNodeNums = !!(box && box.checked);
+  if (nodeNumsLayer) nodeNumsLayer.style.display = showNodeNums ? "" : "none";
+}
+window.showNumbers = showNumbers;
 
 function syncTilesLocal() {
   geometry.tiles.forEach((t, i) => {
@@ -990,9 +1011,23 @@ async function loadCase(id) {
     geometry = prev.geometry; harborSlots = prev.harbor_slots || harborSlots;
     rebuildEdgeSet();
   }
-  flash = { kind: "ok", text: `Loaded master board ${id}` };
+  flash = {
+    kind: "ok",
+    text: priorPicks.length
+      ? `Loaded master board ${id} · ${priorPicks.length} sim pick(s) — results below`
+      : `Loaded master board ${id}`,
+  };
   drawBoard();
-  renderPanel();
+  const resultExtra = priorPicks.length
+    ? resultsHtml({
+        id: caseIdVal || id,
+        picks: priorPicks,
+        progress,
+        note: noteVal,
+      })
+    : "";
+  if (priorPicks.length) drawResultsOnBoard({ picks: priorPicks });
+  renderPanel(resultExtra);
 }
 window.loadCase = loadCase;
 

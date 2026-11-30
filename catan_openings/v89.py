@@ -174,6 +174,19 @@ _PORT_BUILD_TYPES = (
 )
 _PORT_BUILD_RANK = {t: i for i, t in enumerate(_PORT_BUILD_TYPES)}
 _RES = ("WOOD", "BRICK", "SHEEP", "WHEAT", "ORE")
+_ORE_I = _RES.index("ORE")
+_WHEAT_I = _RES.index("WHEAT")
+# When a city is legal, prefer it over these (not robber/discard/dev reveals).
+_YIELD_TO_CITY = {
+    ActionType.BUILD_SETTLEMENT,
+    ActionType.BUILD_ROAD,
+    ActionType.END_TURN,
+    ActionType.MARITIME_TRADE,
+    ActionType.OFFER_TRADE,
+    ActionType.BUY_DEVELOPMENT_CARD,
+    ActionType.ACCEPT_TRADE,
+    ActionType.CONFIRM_TRADE,
+}
 # Human-ish embargo: anyone at 7+ public VP (late-game table freeze).
 _EMBARGO_VP = 7
 # Friendly accept would otherwise trade forever (refusals never fill OFFER_CAP).
@@ -184,6 +197,237 @@ _COMPLETE_CAP = 1
 def _maritime_rate(action) -> int:
     """How many cards given in a MARITIME_TRADE (2/3 port, or 4 bank)."""
     return sum(1 for x in action.value[:4] if x is not None)
+
+
+def _maritime_give_names(action) -> list[str]:
+    return [str(r) for r in action.value[:4] if r is not None]
+
+
+def _resources_touched(state, color) -> set[str]:
+    """Resource types already produced by this seat's buildings."""
+    from catanatron.models.enums import CITY, SETTLEMENT
+
+    found: set[str] = set()
+    nodes = list(state.buildings_by_color[color][SETTLEMENT]) + list(
+        state.buildings_by_color[color][CITY]
+    )
+    for node in nodes:
+        for t in state.board.map.adjacent_tiles.get(node, []):
+            if t.resource is not None:
+                found.add(str(t.resource))
+    return found
+
+
+def _missing_resources(state, color) -> set[str]:
+    """Which of the five resources this seat still lacks on the board."""
+    return {r for r in _RES if r not in _resources_touched(state, color)}
+
+
+def _node_resource_names(state, node: int) -> set[str]:
+    out: set[str] = set()
+    for t in state.board.map.adjacent_tiles.get(node, []):
+        if t.resource is not None:
+            out.add(str(t.resource))
+    return out
+
+
+def _node_dots_quick(state, node: int) -> int:
+    total = 0
+    for t in state.board.map.adjacent_tiles.get(node, []):
+        if t.number:
+            total += 6 - abs(7 - int(t.number))
+    return total
+
+
+def _node_has_port(state, node: int) -> bool:
+    for nodes in state.board.map.port_nodes.values():
+        if int(node) in nodes:
+            return True
+    return False
+
+
+def _expand_node_score(state, color, node: int) -> tuple[int, int, int]:
+    """Rank an expansion vertex: missing resource, then port, then dots.
+
+    Generic early-race priority — not board-specific. If nothing is missing, ports
+    and high-dot nodes lead instead.
+    """
+    missing = _missing_resources(state, color)
+    return (
+        len(_node_resource_names(state, node) & missing),
+        1 if _node_has_port(state, node) else 0,
+        _node_dots_quick(state, node),
+    )
+
+
+def _expand_node_scalar(state, color, node: int) -> int:
+    miss, port, dots = _expand_node_score(state, color, node)
+    return miss * 100 + port * 20 + dots
+
+
+def _num_buildings(state, color) -> int:
+    from catanatron.models.enums import CITY, SETTLEMENT
+
+    return len(state.buildings_by_color[color][SETTLEMENT]) + len(
+        state.buildings_by_color[color][CITY]
+    )
+
+
+def _in_expand_first(state, color) -> bool:
+    """True until the seat has placed its first midgame expansion settle."""
+    return _num_buildings(state, color) <= 2
+
+
+def _best_expand_settle(state, color, playable_actions):
+    """Best legal settlement for early expand (missing > port > dots)."""
+    scored = []
+    for a in playable_actions:
+        if a.action_type != ActionType.BUILD_SETTLEMENT:
+            continue
+        node = int(a.value)
+        miss, port, dots = _expand_node_score(state, color, node)
+        scored.append((miss, port, dots, node, a))
+    if not scored:
+        return None
+    scored.sort(key=lambda t: (-t[0], -t[1], -t[2], t[3]))
+    return scored[0][4]
+
+
+def _road_expand_score(state, color, edge) -> int:
+    """How well a road steps onto a strong *nearby* expand vertex.
+
+    Only the far endpoint counts (no multi-hop port magnet) — early race is local.
+    """
+    from catanatron.models.enums import CITY, SETTLEMENT
+
+    owned = set(state.buildings_by_color[color][SETTLEMENT]) | set(
+        state.buildings_by_color[color][CITY]
+    )
+    a, b = int(edge[0]), int(edge[1])
+    if a in owned and b not in owned:
+        far = b
+    elif b in owned and a not in owned:
+        far = a
+    else:
+        return max(_expand_node_scalar(state, color, n) for n in (a, b))
+    return _expand_node_scalar(state, color, far)
+
+
+def _best_road_toward_expand(state, color, playable_actions):
+    """Best legal road that advances toward a strong expand node (score > 0)."""
+    roads = [a for a in playable_actions if a.action_type == ActionType.BUILD_ROAD]
+    if not roads:
+        return None
+    scored = [
+        (_road_expand_score(state, color, a.value), tuple(sorted(a.value)), a)
+        for a in roads
+    ]
+    scored.sort(key=lambda t: (-t[0], t[1]))
+    if scored[0][0] <= 0:
+        return None
+    return scored[0][2]
+
+
+def _prefer_road_toward_expand(state, color, playable_actions, action):
+    """Steer a BUILD_ROAD choice toward a stronger expand target when one exists.
+
+    Setup fans and early expand roads both qualify (port / missing resource / dots).
+    """
+    if action is None or action.action_type != ActionType.BUILD_ROAD:
+        return action
+    best = _best_road_toward_expand(state, color, playable_actions)
+    if best is None:
+        return action
+    chosen = _road_expand_score(state, color, action.value)
+    best_score = _road_expand_score(state, color, best.value)
+    if chosen >= best_score:
+        return action
+    return best
+
+
+def _city_card_shortfall(state, color) -> int:
+    """How many ore/wheat cards still needed for one city (3 ore + 2 wheat)."""
+    hand = _hand_counts(state, color)
+    return max(0, 3 - hand[_ORE_I]) + max(0, 2 - hand[_WHEAT_I])
+
+
+def _close_to_city_hand(state, color) -> bool:
+    """Hand is one/two city cards away: (2W+1O) or (2O+1W), but not already a city."""
+    hand = _hand_counts(state, color)
+    ore, wheat = hand[_ORE_I], hand[_WHEAT_I]
+    if ore >= 3 and wheat >= 2:
+        return False
+    return (wheat >= 2 and ore >= 1) or (ore >= 2 and wheat >= 1)
+
+
+def _hand_has_ore_and_wheat(state, color) -> bool:
+    """True if the seat holds at least one ore and one wheat card."""
+    hand = _hand_counts(state, color)
+    return hand[_ORE_I] >= 1 and hand[_WHEAT_I] >= 1
+
+
+def _hunting_first_city(state, color) -> bool:
+    """After the first expand, push hard for the first city (master-like pace).
+
+    Requires ore+wheat *in hand* (not tile feedstock) and an upgradable settlement.
+    Lifts once any city exists — later cities use close-hand saving only.
+    """
+    from catanatron.models.enums import CITY, SETTLEMENT
+
+    if _in_expand_first(state, color):
+        return False
+    if state.buildings_by_color[color][CITY]:
+        return False
+    if not state.buildings_by_color[color][SETTLEMENT]:
+        return False
+    return _hand_has_ore_and_wheat(state, color)
+
+
+def _protecting_city_fuel(state, color) -> bool:
+    """Save ore/wheat for cities after expand-first ends.
+
+    - Expand-first (≤2 buildings): off (race the board).
+    - Until the first city, if ore+wheat are in hand: on (first-city hunt).
+    - After that: only when the hand is already close (2W+1O or 2O+1W).
+    """
+    from catanatron.models.enums import SETTLEMENT
+
+    if _in_expand_first(state, color):
+        return False
+    if not state.buildings_by_color[color][SETTLEMENT]:
+        return False
+    if _hunting_first_city(state, color):
+        return True
+    return _close_to_city_hand(state, color)
+
+
+def _maritime_spends_needed_city_fuel(action, state, color) -> bool:
+    """True if this maritime spends ore/wheat still required for a city."""
+    hand = _hand_counts(state, color)
+    gives = _maritime_give_names(action)
+    if hand[_ORE_I] < 3 and "ORE" in gives:
+        return True
+    if hand[_WHEAT_I] < 2 and "WHEAT" in gives:
+        return True
+    return False
+
+
+def _offer_gives_needed_city_fuel(action, state, color) -> bool:
+    """True if our OFFER_TRADE gives away ore/wheat still needed for a city."""
+    hand = _hand_counts(state, color)
+    gives = action.value[0:5]
+    return (hand[_ORE_I] < 3 and int(gives[_ORE_I]) > 0) or (
+        hand[_WHEAT_I] < 2 and int(gives[_WHEAT_I]) > 0
+    )
+
+
+def _offer_asks_city_fuel(action, state, color) -> bool:
+    """True if the offer asks for ore/wheat we still need for a city."""
+    hand = _hand_counts(state, color)
+    ask = action.value[5:10]
+    return (hand[_ORE_I] < 3 and int(ask[_ORE_I]) > 0) or (
+        hand[_WHEAT_I] < 2 and int(ask[_WHEAT_I]) > 0
+    )
 
 
 def _public_vp(state, color) -> int:
@@ -275,6 +519,13 @@ class V89PortBuildPlayer(V89Player):
       Confirm stays with the value net.
     - Cap completed deals per turn (`_COMPLETE_CAP`) so friendly accept cannot loop forever.
     - Embargo accept/confirm with anyone at 7+ public VP.
+    - Expand-first until a 3rd building: prefer settle/road toward port, missing resource,
+      or high-dot nodes; port trades that unlock that expand are allowed (no city-save yet).
+    - If a city is already affordable, take it immediately (even during expand-first).
+    - After the first expand, **hunt the first city** while ore+wheat are in hand
+      (protect fuel; force city-unlock / shortfall maritime only at hand size ≥6).
+      Later cities: save only when the hand is close (2W+1O or 2O+1W); devs fine then.
+    - Roads: steer toward stronger expand targets when better than the net's pick.
 
     Trainer / simulate default (`simulate.PLAYER_CLS`). Plain `V89Player` kept for A/B.
     """
@@ -288,6 +539,13 @@ class V89PortBuildPlayer(V89Player):
     suppressed_offers = 0
     friendly_accepts = 0
     friendly_confirms = 0
+    city_overrides = 0
+    city_fuel_guards = 0
+    early_expand_roads = 0
+    early_expand_settles = 0
+    # Back-compat aliases for older audits.
+    missing_resource_roads = 0
+    missing_resource_expands = 0
 
     def decide(self, game, playable_actions):
         embargo = self._embargo_reply(game, playable_actions)
@@ -295,15 +553,42 @@ class V89PortBuildPlayer(V89Player):
             V89PortBuildPlayer.embargo_rejects += 1
             return embargo
 
+        # Affordable city always wins — even in expand-first.
+        cities = [a for a in playable_actions if a.action_type == ActionType.BUILD_CITY]
+        if cities:
+            V89PortBuildPlayer.city_overrides += 1
+            return cities[0]
+
+        # Race the first midgame expand (port / missing resource / high dots) before saving.
+        if _in_expand_first(game.state, self.color):
+            expand_settle = _best_expand_settle(
+                game.state, self.color, playable_actions
+            )
+            if expand_settle is not None:
+                V89PortBuildPlayer.early_expand_settles += 1
+                V89PortBuildPlayer.missing_resource_expands += 1
+                return expand_settle
+
         # Raise completed deals: accept/confirm freely unless embargoed.
         friendly = self._friendly_domestic(game, playable_actions)
         if friendly is not None:
             return friendly
 
+        # Port/bank that unlocks a build — during expand-first this is how ore→sheep
+        # lands the first settle before we sprawl another road.
         pick = self._prefer_port_maritime(game, playable_actions)
         if pick is not None:
             self._count_forced(pick)
             return pick
+
+        if _in_expand_first(game.state, self.color):
+            toward = _best_road_toward_expand(
+                game.state, self.color, playable_actions
+            )
+            if toward is not None:
+                V89PortBuildPlayer.early_expand_roads += 1
+                V89PortBuildPlayer.missing_resource_roads += 1
+                return toward
 
         # After N confirms this turn, fill spent_offers so vnet hits OFFER_CAP.
         self._stop_offers_after_completes(game)
@@ -311,7 +596,96 @@ class V89PortBuildPlayer(V89Player):
         action = super().decide(game, playable_actions)
         action = self._rewrite_bank_to_port(game, playable_actions, action)
         action = self._suppress_offer(game, playable_actions, action)
+        action = self._guard_city_fuel(game, playable_actions, action)
+        action = self._prefer_city_over_sprawl(playable_actions, action)
+        # Don't pull roads toward more expands while hunting the first city.
+        if not _hunting_first_city(game.state, self.color):
+            steered = _prefer_road_toward_expand(
+                game.state, self.color, playable_actions, action
+            )
+            if steered is not action and steered is not None:
+                V89PortBuildPlayer.early_expand_roads += 1
+                V89PortBuildPlayer.missing_resource_roads += 1
+                action = steered
         action = self._embargo_filter_decision(game, playable_actions, action)
+        return action
+
+    def _prefer_city_over_sprawl(self, playable_actions, action):
+        """When a city is affordable, take it instead of sprawl / casual trades."""
+        if action.action_type == ActionType.BUILD_CITY:
+            return action
+        if action.action_type not in _YIELD_TO_CITY:
+            return action
+        cities = [a for a in playable_actions if a.action_type == ActionType.BUILD_CITY]
+        if not cities:
+            return action
+        V89PortBuildPlayer.city_overrides += 1
+        return cities[0]
+
+    def _guard_city_fuel(self, game, playable_actions, action):
+        """Don't dump ore/wheat while protecting (first-city hunt or close hand).
+
+        During first-city hunt, also defer devs (they spend the same fuel). After the
+        first city, close-hand protect leaves devs alone.
+        """
+        if not _protecting_city_fuel(game.state, self.color):
+            return action
+        hand_over = _hand_size(game.state, self.color) > 7
+        hunting = _hunting_first_city(game.state, self.color)
+
+        if action.action_type == ActionType.BUILD_SETTLEMENT:
+            # Prefer finishing the upgrade over sprawling another settle.
+            V89PortBuildPlayer.city_fuel_guards += 1
+            road = next(
+                (a for a in playable_actions if a.action_type == ActionType.BUILD_ROAD),
+                None,
+            )
+            end = next(
+                (a for a in playable_actions if a.action_type == ActionType.END_TURN),
+                None,
+            )
+            return road or end or action
+
+        if hunting and action.action_type == ActionType.BUY_DEVELOPMENT_CARD:
+            V89PortBuildPlayer.city_fuel_guards += 1
+            end = next(
+                (a for a in playable_actions if a.action_type == ActionType.END_TURN),
+                None,
+            )
+            return end if end is not None else action
+
+        if action.action_type == ActionType.OFFER_TRADE and _offer_gives_needed_city_fuel(
+            action, game.state, self.color
+        ):
+            # Allow offers that ask for the missing city fuel; block fuel giveaways.
+            if not _offer_asks_city_fuel(action, game.state, self.color):
+                V89PortBuildPlayer.city_fuel_guards += 1
+                kept = [
+                    a for a in playable_actions if a.action_type != ActionType.OFFER_TRADE
+                ]
+                return (kept or list(playable_actions))[0]
+
+        if action.action_type == ActionType.MARITIME_TRADE and _maritime_spends_needed_city_fuel(
+            action, game.state, self.color
+        ):
+            alts = [
+                a
+                for a in playable_actions
+                if a.action_type == ActionType.MARITIME_TRADE
+                and not _maritime_spends_needed_city_fuel(a, game.state, self.color)
+            ]
+            if alts:
+                V89PortBuildPlayer.city_fuel_guards += 1
+                return min(alts, key=_maritime_rate)
+            if hand_over:
+                return action  # must dump something
+            V89PortBuildPlayer.city_fuel_guards += 1
+            end = next(
+                (a for a in playable_actions if a.action_type == ActionType.END_TURN),
+                None,
+            )
+            return end if end is not None else action
+
         return action
 
     def _stop_offers_after_completes(self, game) -> None:
@@ -330,13 +704,30 @@ class V89PortBuildPlayer(V89Player):
         types = {a.action_type for a in playable_actions}
         if ActionType.ACCEPT_TRADE in types and ActionType.REJECT_TRADE in types:
             offeror = _offeror_color(game.state)
-            if not _is_embargoed(game.state, offeror) and _helpful_accept(
+            if _is_embargoed(game.state, offeror) or not _helpful_accept(
                 game.state, self.color
             ):
-                V89PortBuildPlayer.friendly_accepts += 1
-                return next(
-                    a for a in playable_actions if a.action_type == ActionType.ACCEPT_TRADE
+                return None
+            # While saving for a city upgrade, don't accept deals that take our ore/wheat
+            # unless they also give city fuel we still need.
+            if _protecting_city_fuel(game.state, self.color):
+                trade = game.state.current_trade
+                # We give trade[5:10], we get trade[0:5].
+                hand = _hand_counts(game.state, self.color)
+                we_give = trade[5:10]
+                we_get = trade[0:5]
+                loses_fuel = (hand[_ORE_I] < 3 and int(we_give[_ORE_I]) > 0) or (
+                    hand[_WHEAT_I] < 2 and int(we_give[_WHEAT_I]) > 0
                 )
+                gains_fuel = (hand[_ORE_I] < 3 and int(we_get[_ORE_I]) > 0) or (
+                    hand[_WHEAT_I] < 2 and int(we_get[_WHEAT_I]) > 0
+                )
+                if loses_fuel and not gains_fuel:
+                    return None
+            V89PortBuildPlayer.friendly_accepts += 1
+            return next(
+                a for a in playable_actions if a.action_type == ActionType.ACCEPT_TRADE
+            )
         return None
 
     def _count_forced(self, pick) -> None:
@@ -473,7 +864,7 @@ class V89PortBuildPlayer(V89Player):
         return before_hand > 7 and _hand_size(g2.state, self.color) <= 7
 
     def _prefer_port_maritime(self, game, playable_actions):
-        """2:1/3:1 that unlocks a build, or sheds cards from >7 to ≤7."""
+        """2:1/3:1 that unlocks a build, cuts city shortfall (hand≥6), or dumps >7."""
         from catanatron.models.actions import generate_playable_actions
 
         ports = [
@@ -483,11 +874,18 @@ class V89PortBuildPlayer(V89Player):
         ]
         if not ports:
             return None
+        protecting = _protecting_city_fuel(game.state, self.color)
+        hunting = _hunting_first_city(game.state, self.color)
         before_builds = {
             a.action_type for a in playable_actions if a.action_type in _PORT_BUILD_RANK
         }
         before_hand = _hand_size(game.state, self.color)
-        best = None  # (kind, rank, rate, action) — kind 0=build, 1=hand dump
+        # City-hunt / close-hand forced trades: only at 6–7+ cards (not 4–5).
+        force_city_trade = before_hand >= 6
+        before_short = _city_card_shortfall(game.state, self.color) if protecting else 0
+        # kind: 0=unlock city, 1=cut city shortfall, 2=safe dump, 3=fuel dump last resort
+        best = None
+        fuel_dump_fallback = None
         for trade in ports:
             g2 = game.copy()
             try:
@@ -501,16 +899,46 @@ class V89PortBuildPlayer(V89Player):
                 if t not in before_builds and any(a.action_type == t for a in after_acts)
             ]
             rate = _maritime_rate(trade)
+            spends_fuel = _maritime_spends_needed_city_fuel(trade, game.state, self.color)
             if unlocked:
-                rank = min(_PORT_BUILD_RANK[t] for t in unlocked)
-                cand = (0, rank, rate, trade)
-                if best is None or cand < best:
-                    best = cand
-                continue
+                # While saving for a city, only force maritime that unlocks a city
+                # (not another settlement paid with ore/wheat) — and only at hand ≥6.
+                if protecting and ActionType.BUILD_CITY not in unlocked:
+                    pass  # may still count as shortfall progress below
+                else:
+                    rank = min(_PORT_BUILD_RANK[t] for t in unlocked)
+                    city_unlock = ActionType.BUILD_CITY in unlocked
+                    if protecting and city_unlock and force_city_trade:
+                        cand = (0, rank, rate, trade)
+                        if best is None or cand < best:
+                            best = cand
+                        continue
+                    if not protecting:
+                        # Expand-first etc.: unlocking settle/road/dev is fine at any hand.
+                        cand = (0, rank, rate, trade)
+                        if best is None or cand < best:
+                            best = cand
+                        continue
+            if protecting and force_city_trade:
+                after_short = _city_card_shortfall(g2.state, self.color)
+                # During first-city hunt, any shortfall cut counts (ore-port → wheat OK
+                # even if it spends ore, as long as net city distance shrinks).
+                if after_short < before_short and (hunting or not spends_fuel):
+                    cand = (1, after_short, rate, trade)
+                    if best is None or cand < best:
+                        best = cand
+                    continue
             after_hand = _hand_size(g2.state, self.color)
             # Any port dump that shrinks an overweight hand (not only ≤7 in one trade).
             if before_hand > 7 and after_hand < before_hand:
-                cand = (1, after_hand, rate, trade)
+                if protecting and spends_fuel:
+                    cand = (3, after_hand, rate, trade)
+                    if fuel_dump_fallback is None or cand < fuel_dump_fallback:
+                        fuel_dump_fallback = cand
+                    continue
+                cand = (2, after_hand, rate, trade)
                 if best is None or cand < best:
                     best = cand
+        if best is None and fuel_dump_fallback is not None:
+            best = fuel_dump_fallback
         return None if best is None else best[3]

@@ -6,6 +6,8 @@ trainer_history.jsonl
 calibration_history.jsonl
 master_boards.jsonl
 calibrate_out.jsonl
+city_fuel_baseline.json
+city_fuel_after.json
 *.pyc
 # Nested upstream clone (see third_party/README.md); Actions fetches it.
 third_party/settlers_of_catan_rl/

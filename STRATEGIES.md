@@ -262,6 +262,13 @@ is the same net without that wrapper. Not `a99` haggling (pathological in 4×v89
 Weights: `third_party/settlers_of_catan_rl/web/public/models/v89w.bin`. Engine: Rust
 `catan_engine` in the venv. Stock catanatron `Game` loop + `spent_offers` patch.
 
+**2026-11-30 bot phases (generic):** (1) calibration scores a recorded human settle **with its
+recorded road** via `force_roads`; (2) affordable **city** always taken; (3) **expand-first**
+until a 3rd building — race a *nearby* expand (missing resource > port > dots); port trades
+that unlock that expand run before sprawl roads; (4) after that expand, **hunt the first
+city** if ore+wheat are *in hand* (protect fuel; force city port trades only at hand ≥6);
+later cities only when the hand is close (2W+1O or 2O+1W) (`city_fuel_audit.py`).
+
 Expect ~15–40+ min per pick at `--games 90`; use `--games 30` while iterating. Re-check trust with
 `trust_bots.py` after bot setting changes (offers/confirms/discards + master-pick win rate).
 

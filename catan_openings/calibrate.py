@@ -498,6 +498,9 @@ def run_calibration(
             )
         else:
             status(f"pick {pick}/{PICKS_PER_BOARD}: preparing shortlist (human node {human_node})")
+        # Score the recorded human settle+road together; other shortlist nodes still
+        # choose their own bot road after settling.
+        human_force_roads = {human_node: op["road"]} if op.get("road") is not None else None
         rec = recommend_pick(
             game,
             sim,
@@ -510,6 +513,7 @@ def run_calibration(
             rng=rng,
             status=pick_status,
             force_nodes=[human_node],
+            force_roads=human_force_roads,
             resume_state=pick_resume,
             on_playouts=lambda n, snap, before=before_pick: on_playouts(n, snap, before),
         )
