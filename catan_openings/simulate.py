@@ -15,13 +15,21 @@ from catanatron.models.player import Color
 from catanatron.players.value import get_value_fn
 from catanatron.state_functions import player_key
 
-from .v89 import V89PortBuildPlayer
+from .v89 import V89HumanTradePlayer, V89PortBuildPlayer
 
 COLORS = (Color.RED, Color.BLUE, Color.WHITE, Color.ORANGE)
 CHUNK_SIZE = 4
 SETUP_EPSILON = 0.3  # how often an opponent's setup placement is its 2nd/3rd choice instead of its 1st
-# v89w + human-ish port/domestic wrapper. See STRATEGIES.md.
+# Orange: PortBuild (expand/city mods). Others: v89w + human trading only.
 PLAYER_CLS = V89PortBuildPlayer
+OPPONENT_CLS = V89HumanTradePlayer
+
+
+def player_for_color(color: Color):
+    """Orange runs PortBuild; RED/WHITE/BLUE run human-trade v89w."""
+    if color == Color.ORANGE:
+        return PLAYER_CLS(color)
+    return OPPONENT_CLS(color)
 
 Progress = Callable[[int, int], None]
 
@@ -131,7 +139,7 @@ def new_game(map_, seed: int | None = None) -> Game:
     from .v89 import _install
 
     _install()
-    players = [PLAYER_CLS(c) for c in COLORS]
+    players = [player_for_color(c) for c in COLORS]
     return Game(players, seed=seed, catan_map=map_)
 
 

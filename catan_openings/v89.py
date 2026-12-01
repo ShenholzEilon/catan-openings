@@ -692,16 +692,356 @@ class V89Player(Player):
         return rb.uncanon(canon, self.color, ctx, list(game.state.colors), state=game.state)
 
 
-class V89PortBuildPlayer(V89Player):
-    """Opt-in human-ish port + domestic wrapper on top of v89w.
+class V89HumanTradePlayer(V89Player):
+    """v89w + human-ish trading only (no expand/city PortBuild script).
 
-    - Force 2:1/3:1 if it newly unlocks a build, or shrinks an overweight hand.
-    - Prefer port-rate maritime over 4:1; keep 4:1 only if critical.
-    - Suppress OFFER_TRADE when a build is ready or this turn already completed a deal.
-    - Accept domestic trades that dump surplus for a shortage (unless partner is 7+ VP).
-      Confirm stays with the value net.
-    - Cap completed deals per turn (`_COMPLETE_CAP`) so friendly accept cannot loop forever.
-    - Embargo accept/confirm with anyone at 7+ public VP.
+    Shared by non-Orange seats in playouts. Orange uses ``V89PortBuildPlayer``.
+    """
+
+    LABEL = "v89w-human-trade"
+    forced_trades = 0
+    forced_by_rate = {2: 0, 3: 0}
+    embargo_rejects = 0
+    bank_to_port = 0
+    blocked_4to1 = 0
+    suppressed_offers = 0
+    friendly_accepts = 0
+    friendly_confirms = 0
+
+    def decide(self, game, playable_actions):
+        embargo = self._embargo_reply(game, playable_actions)
+        if embargo is not None:
+            V89HumanTradePlayer.embargo_rejects += 1
+            return embargo
+
+        friendly = self._friendly_domestic(game, playable_actions)
+        if friendly is not None:
+            return friendly
+
+        pick = self._prefer_port_maritime(game, playable_actions)
+        if pick is not None:
+            self._count_forced(pick)
+            return pick
+
+        self._stop_offers_after_completes(game)
+        action = super().decide(game, playable_actions)
+        action = self._rewrite_bank_to_port(game, playable_actions, action)
+        action = self._suppress_offer(game, playable_actions, action)
+        action = self._embargo_filter_decision(game, playable_actions, action)
+        return action
+
+    def _stop_offers_after_completes(self, game) -> None:
+        spent = getattr(game.state, "spent_offers", ()) or ()
+        if getattr(game.state, "completed_trades_turn", 0) < _COMPLETE_CAP:
+            return
+        if len(spent) >= OFFER_CAP:
+            return
+        pad = OFFER_CAP - len(spent)
+        # Dummy keys — only the length matters for offer_cap.
+        game.state.spent_offers = (*spent, *((0,) * 10 for _ in range(pad)))
+
+    def _friendly_domestic(self, game, playable_actions):
+        """Accept helpful non-embargoed offers; leave the rest (and confirm) to the net."""
+        types = {a.action_type for a in playable_actions}
+        if ActionType.ACCEPT_TRADE in types and ActionType.REJECT_TRADE in types:
+            offeror = _offeror_color(game.state)
+            if _is_embargoed(game.state, offeror):
+                return None
+            trade = game.state.current_trade
+            hand = _hand_counts(game.state, self.color)
+            we_give = trade[5:10]
+            we_get = trade[0:5]
+            if any(hand[i] < int(we_give[i]) for i in range(5)):
+                return None
+
+            # One ore/wheat short of a city: accept if the offer supplies that card.
+            need = _city_one_card_short(game.state, self.color)
+            one_short_hit = False
+            if need is not None and (
+                _hunting_first_city(game.state, self.color)
+                or _protecting_city_fuel(game.state, self.color)
+            ):
+                need_i = _RES.index(need)
+                one_short_hit = int(we_get[need_i]) > 0
+
+            if not one_short_hit and not _helpful_accept(game.state, self.color):
+                return None
+
+            # While saving for a city upgrade, don't accept deals that take our ore/wheat
+            # unless they also give city fuel we still need (one-short hit counts).
+            if _protecting_city_fuel(game.state, self.color):
+                loses_fuel = (hand[_ORE_I] < 3 and int(we_give[_ORE_I]) > 0) or (
+                    hand[_WHEAT_I] < 2 and int(we_give[_WHEAT_I]) > 0
+                )
+                gains_fuel = (hand[_ORE_I] < 3 and int(we_get[_ORE_I]) > 0) or (
+                    hand[_WHEAT_I] < 2 and int(we_get[_WHEAT_I]) > 0
+                )
+                if loses_fuel and not gains_fuel and not one_short_hit:
+                    return None
+            V89HumanTradePlayer.friendly_accepts += 1
+            return next(
+                a for a in playable_actions if a.action_type == ActionType.ACCEPT_TRADE
+            )
+        return None
+
+    def _count_forced(self, pick) -> None:
+        V89HumanTradePlayer.forced_trades += 1
+        rate = _maritime_rate(pick)
+        V89HumanTradePlayer.forced_by_rate[rate] = (
+            V89HumanTradePlayer.forced_by_rate.get(rate, 0) + 1
+        )
+
+    def _embargo_reply(self, game, playable_actions):
+        """During trade resolution, reject/cancel if partner is embargoed."""
+        types = {a.action_type for a in playable_actions}
+        if ActionType.REJECT_TRADE in types and ActionType.ACCEPT_TRADE in types:
+            if _is_embargoed(game.state, _offeror_color(game.state)):
+                return next(a for a in playable_actions if a.action_type == ActionType.REJECT_TRADE)
+        if ActionType.CANCEL_TRADE in types and ActionType.CONFIRM_TRADE in types:
+            confirms = [a for a in playable_actions if a.action_type == ActionType.CONFIRM_TRADE]
+            if confirms and all(_is_embargoed(game.state, a.value[10]) for a in confirms):
+                return next(a for a in playable_actions if a.action_type == ActionType.CANCEL_TRADE)
+        return None
+
+    def _embargo_filter_decision(self, game, playable_actions, action):
+        if action.action_type == ActionType.ACCEPT_TRADE:
+            if _is_embargoed(game.state, _offeror_color(game.state)):
+                V89HumanTradePlayer.embargo_rejects += 1
+                return next(
+                    a for a in playable_actions if a.action_type == ActionType.REJECT_TRADE
+                )
+        if action.action_type == ActionType.CONFIRM_TRADE:
+            partner = action.value[10]
+            if _is_embargoed(game.state, partner):
+                V89HumanTradePlayer.embargo_rejects += 1
+                cancel = next(
+                    (a for a in playable_actions if a.action_type == ActionType.CANCEL_TRADE),
+                    None,
+                )
+                if cancel is not None:
+                    return cancel
+        return action
+
+    def _best_build(self, playable_actions):
+        builds = [a for a in playable_actions if a.action_type in _PORT_BUILD_RANK]
+        if not builds:
+            return None
+        return min(builds, key=lambda a: _PORT_BUILD_RANK[a.action_type])
+
+    def _suppress_offer(self, game, playable_actions, action):
+        """Skip offering when a build is ready, or this turn already hit the complete-cap."""
+        if action.action_type != ActionType.OFFER_TRADE:
+            return action
+        # Road-building card / free-road follow-up: OFFER is illegal (often pre-roll).
+        if not _offer_legal_now(game.state, playable_actions):
+            V89HumanTradePlayer.suppressed_offers += 1
+            road = next(
+                (
+                    a
+                    for a in playable_actions
+                    if a.action_type == ActionType.BUILD_ROAD
+                ),
+                None,
+            )
+            return road or (list(playable_actions) or [action])[0]
+        build = self._best_build(playable_actions)
+        if build is not None:
+            V89HumanTradePlayer.suppressed_offers += 1
+            return build
+        if getattr(game.state, "completed_trades_turn", 0) >= _COMPLETE_CAP:
+            V89HumanTradePlayer.suppressed_offers += 1
+            kept = [a for a in playable_actions if a.action_type != ActionType.OFFER_TRADE]
+            return (kept or list(playable_actions))[0]
+        return action
+
+    def _rewrite_bank_to_port(self, game, playable_actions, action):
+        """Prefer port rates over 4:1; drop frivolous 4:1 when hand is already safe."""
+        if action.action_type != ActionType.MARITIME_TRADE:
+            return action
+        if _maritime_rate(action) != 4:
+            return action
+        give, get = action.value[0], action.value[4]
+        # Same give→get at 2:1/3:1.
+        ports = [
+            a
+            for a in playable_actions
+            if a.action_type == ActionType.MARITIME_TRADE
+            and _maritime_rate(a) in (2, 3)
+            and a.value[0] == give
+            and a.value[4] == get
+        ]
+        if not ports:
+            # Same get via any port-rate give (3:1 often unlocks different give).
+            ports = [
+                a
+                for a in playable_actions
+                if a.action_type == ActionType.MARITIME_TRADE
+                and _maritime_rate(a) in (2, 3)
+                and a.value[4] == get
+            ]
+        if ports:
+            V89HumanTradePlayer.bank_to_port += 1
+            return min(ports, key=_maritime_rate)
+
+        # Any port-rate dump beats 4:1 when overweight (even if `get` differs).
+        if _hand_size(game.state, self.color) > 7:
+            any_port = [
+                a
+                for a in playable_actions
+                if a.action_type == ActionType.MARITIME_TRADE and _maritime_rate(a) in (2, 3)
+            ]
+            if any_port and _protecting_city_fuel(game.state, self.color):
+                short = _city_card_shortfall(game.state, self.color)
+                safe = [
+                    a
+                    for a in any_port
+                    if not (
+                        short > 0
+                        and _maritime_spends_needed_city_fuel(a, game.state, self.color)
+                    )
+                ]
+                pool = safe or any_port
+
+                def _dump_key(a):
+                    got = _maritime_gets(a)
+                    fuel_get = 0 if got in ("ORE", "WHEAT") else 1
+                    junk = 0 if _maritime_gives_only_junk(a) else 1
+                    return (fuel_get, junk, _maritime_rate(a))
+
+                V89HumanTradePlayer.bank_to_port += 1
+                return min(pool, key=_dump_key)
+            if any_port:
+                V89HumanTradePlayer.bank_to_port += 1
+                return min(any_port, key=_maritime_rate)
+
+        # No port alternative: keep 4:1 only if critical (unlocks build or hand >7).
+        if self._four_is_critical(game, action):
+            return action
+        V89HumanTradePlayer.blocked_4to1 += 1
+        build = self._best_build(playable_actions)
+        if build is not None:
+            return build
+        end = next(
+            (a for a in playable_actions if a.action_type == ActionType.END_TURN),
+            None,
+        )
+        return end if end is not None else action
+
+    def _four_is_critical(self, game, trade) -> bool:
+        from catanatron.models.actions import generate_playable_actions
+
+        before_builds = {
+            a.action_type
+            for a in generate_playable_actions(game.state)
+            if a.action_type in _PORT_BUILD_RANK
+        }
+        before_hand = _hand_size(game.state, self.color)
+        g2 = game.copy()
+        try:
+            g2.execute(trade)
+        except Exception:
+            return False
+        after_acts = generate_playable_actions(g2.state)
+        if any(
+            t not in before_builds and any(a.action_type == t for a in after_acts)
+            for t in _PORT_BUILD_TYPES
+        ):
+            return True
+        return before_hand > 7 and _hand_size(g2.state, self.color) <= 7
+
+    def _prefer_port_maritime(self, game, playable_actions):
+        """2:1/3:1 that unlocks a build, cuts city shortfall, or dumps >7."""
+        from catanatron.models.actions import generate_playable_actions
+
+        # During city hunt / overweight protect, also consider 4:1 junk→ore/wheat
+        # (and shortfall cuts) when roads are held and no 3:1 is available.
+        engine = _port_city_engine(game.state, self.color)
+        hunting = _hunting_first_city(game.state, self.color)
+        protecting_early = _protecting_city_fuel(game.state, self.color)
+        hand_n = _hand_size(game.state, self.color)
+        rates_ok = (
+            (2, 3, 4)
+            if (engine and hunting) or (protecting_early and hand_n > 7)
+            else (2, 3)
+        )
+        ports = [
+            a
+            for a in playable_actions
+            if a.action_type == ActionType.MARITIME_TRADE and _maritime_rate(a) in rates_ok
+        ]
+        if not ports:
+            return None
+        protecting = _protecting_city_fuel(game.state, self.color)
+        before_builds = {
+            a.action_type for a in playable_actions if a.action_type in _PORT_BUILD_RANK
+        }
+        before_hand = _hand_size(game.state, self.color)
+        # Port-city engine: force city trades from hand ≥4; otherwise ≥6.
+        force_city_trade = before_hand >= (4 if engine else 6)
+        before_short = _city_card_shortfall(game.state, self.color) if protecting else 0
+        # kind: 0=unlock city, 1=cut city shortfall, 2=safe dump
+        best = None
+        for trade in ports:
+            g2 = game.copy()
+            try:
+                g2.execute(trade)
+            except Exception:
+                continue
+            after_acts = generate_playable_actions(g2.state)
+            unlocked = [
+                t
+                for t in _PORT_BUILD_TYPES
+                if t not in before_builds and any(a.action_type == t for a in after_acts)
+            ]
+            rate = _maritime_rate(trade)
+            spends_fuel = _maritime_spends_needed_city_fuel(trade, game.state, self.color)
+            if unlocked:
+                # While saving for a city, only force maritime that unlocks a city
+                # (not another settlement paid with ore/wheat) — and only at hand ≥6.
+                if protecting and ActionType.BUILD_CITY not in unlocked:
+                    pass  # may still count as shortfall progress below
+                else:
+                    rank = min(_PORT_BUILD_RANK[t] for t in unlocked)
+                    city_unlock = ActionType.BUILD_CITY in unlocked
+                    if protecting and city_unlock and force_city_trade:
+                        cand = (0, rank, rate, trade)
+                        if best is None or cand < best:
+                            best = cand
+                        continue
+                    if not protecting:
+                        # Expand-first etc.: unlocking settle/road/dev is fine at any hand.
+                        cand = (0, rank, rate, trade)
+                        if best is None or cand < best:
+                            best = cand
+                        continue
+            if protecting and force_city_trade:
+                after_short = _city_card_shortfall(g2.state, self.color)
+                # During first-city hunt, any shortfall cut counts (ore-port → wheat OK
+                # even if it spends ore, as long as net city distance shrinks).
+                if after_short < before_short and (hunting or not spends_fuel):
+                    cand = (1, after_short, rate, trade)
+                    if best is None or cand < best:
+                        best = cand
+                    continue
+            after_hand = _hand_size(g2.state, self.color)
+            # Any port dump that shrinks an overweight hand (not only ≤7 in one trade).
+            if before_hand > 7 and after_hand < before_hand:
+                got = _maritime_gets(trade)
+                # While still short a city, never dump needed ore/wheat — only
+                # junk→ore/wheat or wood/brick/sheep gives. No fuel-dump fallback.
+                if protecting and before_short > 0 and spends_fuel:
+                    continue
+                fuel_get = 0 if got in ("ORE", "WHEAT") else 1
+                junk = 0 if _maritime_gives_only_junk(trade) else 1
+                cand = (2, fuel_get, junk, after_hand, rate, trade)
+                if best is None or cand < best:
+                    best = cand
+        return None if best is None else best[-1]
+
+
+class V89PortBuildPlayer(V89HumanTradePlayer):
+    """Orange seat: human trading + expand-first / port-city engine.
+
     - Expand-first until a 3rd building: only settles/roads that complete a **missing
       resource** when one is missing; hold once that tip is on the network.
     - If a city is already affordable, take it immediately (even during expand-first).
@@ -711,18 +1051,10 @@ class V89PortBuildPlayer(V89Player):
       never spend needed ore/wheat. Until 2nd city prefer city/devs over sprawl.
     - Roads: steer toward stronger expand targets when not in engine/hold.
 
-    Trainer / simulate default (`simulate.PLAYER_CLS`). Plain `V89Player` kept for A/B.
+    Non-Orange seats use ``V89HumanTradePlayer`` (see ``simulate.new_game``).
     """
 
     LABEL = "v89w-port-build"
-    forced_trades = 0
-    forced_by_rate = {2: 0, 3: 0}
-    embargo_rejects = 0
-    bank_to_port = 0
-    blocked_4to1 = 0
-    suppressed_offers = 0
-    friendly_accepts = 0
-    friendly_confirms = 0
     city_overrides = 0
     city_fuel_guards = 0
     early_expand_roads = 0
@@ -734,7 +1066,7 @@ class V89PortBuildPlayer(V89Player):
     def decide(self, game, playable_actions):
         embargo = self._embargo_reply(game, playable_actions)
         if embargo is not None:
-            V89PortBuildPlayer.embargo_rejects += 1
+            V89HumanTradePlayer.embargo_rejects += 1
             return embargo
 
         # Affordable city always wins — even in expand-first.
@@ -1089,312 +1421,3 @@ class V89PortBuildPlayer(V89Player):
             return end if end is not None else action
 
         return action
-
-    def _stop_offers_after_completes(self, game) -> None:
-        """Pad spent_offers once the complete-cap is hit so search hits offer_cap."""
-        if getattr(game.state, "completed_trades_turn", 0) < _COMPLETE_CAP:
-            return
-        spent = getattr(game.state, "spent_offers", ())
-        if len(spent) >= OFFER_CAP:
-            return
-        pad = OFFER_CAP - len(spent)
-        # Dummy keys — only the length matters for offer_cap.
-        game.state.spent_offers = (*spent, *((0,) * 10 for _ in range(pad)))
-
-    def _friendly_domestic(self, game, playable_actions):
-        """Accept helpful non-embargoed offers; leave the rest (and confirm) to the net."""
-        types = {a.action_type for a in playable_actions}
-        if ActionType.ACCEPT_TRADE in types and ActionType.REJECT_TRADE in types:
-            offeror = _offeror_color(game.state)
-            if _is_embargoed(game.state, offeror):
-                return None
-            trade = game.state.current_trade
-            hand = _hand_counts(game.state, self.color)
-            we_give = trade[5:10]
-            we_get = trade[0:5]
-            if any(hand[i] < int(we_give[i]) for i in range(5)):
-                return None
-
-            # One ore/wheat short of a city: accept if the offer supplies that card.
-            need = _city_one_card_short(game.state, self.color)
-            one_short_hit = False
-            if need is not None and (
-                _hunting_first_city(game.state, self.color)
-                or _protecting_city_fuel(game.state, self.color)
-            ):
-                need_i = _RES.index(need)
-                one_short_hit = int(we_get[need_i]) > 0
-
-            if not one_short_hit and not _helpful_accept(game.state, self.color):
-                return None
-
-            # While saving for a city upgrade, don't accept deals that take our ore/wheat
-            # unless they also give city fuel we still need (one-short hit counts).
-            if _protecting_city_fuel(game.state, self.color):
-                loses_fuel = (hand[_ORE_I] < 3 and int(we_give[_ORE_I]) > 0) or (
-                    hand[_WHEAT_I] < 2 and int(we_give[_WHEAT_I]) > 0
-                )
-                gains_fuel = (hand[_ORE_I] < 3 and int(we_get[_ORE_I]) > 0) or (
-                    hand[_WHEAT_I] < 2 and int(we_get[_WHEAT_I]) > 0
-                )
-                if loses_fuel and not gains_fuel and not one_short_hit:
-                    return None
-            V89PortBuildPlayer.friendly_accepts += 1
-            return next(
-                a for a in playable_actions if a.action_type == ActionType.ACCEPT_TRADE
-            )
-        return None
-
-    def _count_forced(self, pick) -> None:
-        V89PortBuildPlayer.forced_trades += 1
-        rate = _maritime_rate(pick)
-        V89PortBuildPlayer.forced_by_rate[rate] = (
-            V89PortBuildPlayer.forced_by_rate.get(rate, 0) + 1
-        )
-
-    def _embargo_reply(self, game, playable_actions):
-        """During trade resolution, reject/cancel if partner is embargoed."""
-        types = {a.action_type for a in playable_actions}
-        if ActionType.REJECT_TRADE in types and ActionType.ACCEPT_TRADE in types:
-            if _is_embargoed(game.state, _offeror_color(game.state)):
-                return next(a for a in playable_actions if a.action_type == ActionType.REJECT_TRADE)
-        if ActionType.CANCEL_TRADE in types and ActionType.CONFIRM_TRADE in types:
-            confirms = [a for a in playable_actions if a.action_type == ActionType.CONFIRM_TRADE]
-            if confirms and all(_is_embargoed(game.state, a.value[10]) for a in confirms):
-                return next(a for a in playable_actions if a.action_type == ActionType.CANCEL_TRADE)
-        return None
-
-    def _embargo_filter_decision(self, game, playable_actions, action):
-        if action.action_type == ActionType.ACCEPT_TRADE:
-            if _is_embargoed(game.state, _offeror_color(game.state)):
-                V89PortBuildPlayer.embargo_rejects += 1
-                return next(
-                    a for a in playable_actions if a.action_type == ActionType.REJECT_TRADE
-                )
-        if action.action_type == ActionType.CONFIRM_TRADE:
-            partner = action.value[10]
-            if _is_embargoed(game.state, partner):
-                V89PortBuildPlayer.embargo_rejects += 1
-                cancel = next(
-                    (a for a in playable_actions if a.action_type == ActionType.CANCEL_TRADE),
-                    None,
-                )
-                if cancel is not None:
-                    return cancel
-        return action
-
-    def _best_build(self, playable_actions):
-        builds = [a for a in playable_actions if a.action_type in _PORT_BUILD_RANK]
-        if not builds:
-            return None
-        return min(builds, key=lambda a: _PORT_BUILD_RANK[a.action_type])
-
-    def _suppress_offer(self, game, playable_actions, action):
-        """Skip offering when a build is ready, or this turn already hit the complete-cap."""
-        if action.action_type != ActionType.OFFER_TRADE:
-            return action
-        # Road-building card / free-road follow-up: OFFER is illegal (often pre-roll).
-        if not _offer_legal_now(game.state, playable_actions):
-            V89PortBuildPlayer.suppressed_offers += 1
-            road = next(
-                (
-                    a
-                    for a in playable_actions
-                    if a.action_type == ActionType.BUILD_ROAD
-                ),
-                None,
-            )
-            return road or (list(playable_actions) or [action])[0]
-        build = self._best_build(playable_actions)
-        if build is not None:
-            V89PortBuildPlayer.suppressed_offers += 1
-            return build
-        if getattr(game.state, "completed_trades_turn", 0) >= _COMPLETE_CAP:
-            V89PortBuildPlayer.suppressed_offers += 1
-            kept = [a for a in playable_actions if a.action_type != ActionType.OFFER_TRADE]
-            return (kept or list(playable_actions))[0]
-        return action
-
-    def _rewrite_bank_to_port(self, game, playable_actions, action):
-        """Prefer port rates over 4:1; drop frivolous 4:1 when hand is already safe."""
-        if action.action_type != ActionType.MARITIME_TRADE:
-            return action
-        if _maritime_rate(action) != 4:
-            return action
-        give, get = action.value[0], action.value[4]
-        # Same give→get at 2:1/3:1.
-        ports = [
-            a
-            for a in playable_actions
-            if a.action_type == ActionType.MARITIME_TRADE
-            and _maritime_rate(a) in (2, 3)
-            and a.value[0] == give
-            and a.value[4] == get
-        ]
-        if not ports:
-            # Same get via any port-rate give (3:1 often unlocks different give).
-            ports = [
-                a
-                for a in playable_actions
-                if a.action_type == ActionType.MARITIME_TRADE
-                and _maritime_rate(a) in (2, 3)
-                and a.value[4] == get
-            ]
-        if ports:
-            V89PortBuildPlayer.bank_to_port += 1
-            return min(ports, key=_maritime_rate)
-
-        # Any port-rate dump beats 4:1 when overweight (even if `get` differs).
-        if _hand_size(game.state, self.color) > 7:
-            any_port = [
-                a
-                for a in playable_actions
-                if a.action_type == ActionType.MARITIME_TRADE and _maritime_rate(a) in (2, 3)
-            ]
-            if any_port and _protecting_city_fuel(game.state, self.color):
-                short = _city_card_shortfall(game.state, self.color)
-                safe = [
-                    a
-                    for a in any_port
-                    if not (
-                        short > 0
-                        and _maritime_spends_needed_city_fuel(a, game.state, self.color)
-                    )
-                ]
-                pool = safe or any_port
-
-                def _dump_key(a):
-                    got = _maritime_gets(a)
-                    fuel_get = 0 if got in ("ORE", "WHEAT") else 1
-                    junk = 0 if _maritime_gives_only_junk(a) else 1
-                    return (fuel_get, junk, _maritime_rate(a))
-
-                V89PortBuildPlayer.bank_to_port += 1
-                return min(pool, key=_dump_key)
-            if any_port:
-                V89PortBuildPlayer.bank_to_port += 1
-                return min(any_port, key=_maritime_rate)
-
-        # No port alternative: keep 4:1 only if critical (unlocks build or hand >7).
-        if self._four_is_critical(game, action):
-            return action
-        V89PortBuildPlayer.blocked_4to1 += 1
-        build = self._best_build(playable_actions)
-        if build is not None:
-            return build
-        end = next(
-            (a for a in playable_actions if a.action_type == ActionType.END_TURN),
-            None,
-        )
-        return end if end is not None else action
-
-    def _four_is_critical(self, game, trade) -> bool:
-        from catanatron.models.actions import generate_playable_actions
-
-        before_builds = {
-            a.action_type
-            for a in generate_playable_actions(game.state)
-            if a.action_type in _PORT_BUILD_RANK
-        }
-        before_hand = _hand_size(game.state, self.color)
-        g2 = game.copy()
-        try:
-            g2.execute(trade)
-        except Exception:
-            return False
-        after_acts = generate_playable_actions(g2.state)
-        if any(
-            t not in before_builds and any(a.action_type == t for a in after_acts)
-            for t in _PORT_BUILD_TYPES
-        ):
-            return True
-        return before_hand > 7 and _hand_size(g2.state, self.color) <= 7
-
-    def _prefer_port_maritime(self, game, playable_actions):
-        """2:1/3:1 that unlocks a build, cuts city shortfall, or dumps >7."""
-        from catanatron.models.actions import generate_playable_actions
-
-        # During city hunt / overweight protect, also consider 4:1 junk→ore/wheat
-        # (and shortfall cuts) when roads are held and no 3:1 is available.
-        engine = _port_city_engine(game.state, self.color)
-        hunting = _hunting_first_city(game.state, self.color)
-        protecting_early = _protecting_city_fuel(game.state, self.color)
-        hand_n = _hand_size(game.state, self.color)
-        rates_ok = (
-            (2, 3, 4)
-            if (engine and hunting) or (protecting_early and hand_n > 7)
-            else (2, 3)
-        )
-        ports = [
-            a
-            for a in playable_actions
-            if a.action_type == ActionType.MARITIME_TRADE and _maritime_rate(a) in rates_ok
-        ]
-        if not ports:
-            return None
-        protecting = _protecting_city_fuel(game.state, self.color)
-        before_builds = {
-            a.action_type for a in playable_actions if a.action_type in _PORT_BUILD_RANK
-        }
-        before_hand = _hand_size(game.state, self.color)
-        # Port-city engine: force city trades from hand ≥4; otherwise ≥6.
-        force_city_trade = before_hand >= (4 if engine else 6)
-        before_short = _city_card_shortfall(game.state, self.color) if protecting else 0
-        # kind: 0=unlock city, 1=cut city shortfall, 2=safe dump
-        best = None
-        for trade in ports:
-            g2 = game.copy()
-            try:
-                g2.execute(trade)
-            except Exception:
-                continue
-            after_acts = generate_playable_actions(g2.state)
-            unlocked = [
-                t
-                for t in _PORT_BUILD_TYPES
-                if t not in before_builds and any(a.action_type == t for a in after_acts)
-            ]
-            rate = _maritime_rate(trade)
-            spends_fuel = _maritime_spends_needed_city_fuel(trade, game.state, self.color)
-            if unlocked:
-                # While saving for a city, only force maritime that unlocks a city
-                # (not another settlement paid with ore/wheat) — and only at hand ≥6.
-                if protecting and ActionType.BUILD_CITY not in unlocked:
-                    pass  # may still count as shortfall progress below
-                else:
-                    rank = min(_PORT_BUILD_RANK[t] for t in unlocked)
-                    city_unlock = ActionType.BUILD_CITY in unlocked
-                    if protecting and city_unlock and force_city_trade:
-                        cand = (0, rank, rate, trade)
-                        if best is None or cand < best:
-                            best = cand
-                        continue
-                    if not protecting:
-                        # Expand-first etc.: unlocking settle/road/dev is fine at any hand.
-                        cand = (0, rank, rate, trade)
-                        if best is None or cand < best:
-                            best = cand
-                        continue
-            if protecting and force_city_trade:
-                after_short = _city_card_shortfall(g2.state, self.color)
-                # During first-city hunt, any shortfall cut counts (ore-port → wheat OK
-                # even if it spends ore, as long as net city distance shrinks).
-                if after_short < before_short and (hunting or not spends_fuel):
-                    cand = (1, after_short, rate, trade)
-                    if best is None or cand < best:
-                        best = cand
-                    continue
-            after_hand = _hand_size(g2.state, self.color)
-            # Any port dump that shrinks an overweight hand (not only ≤7 in one trade).
-            if before_hand > 7 and after_hand < before_hand:
-                got = _maritime_gets(trade)
-                # While still short a city, never dump needed ore/wheat — only
-                # junk→ore/wheat or wood/brick/sheep gives. No fuel-dump fallback.
-                if protecting and before_short > 0 and spends_fuel:
-                    continue
-                fuel_get = 0 if got in ("ORE", "WHEAT") else 1
-                junk = 0 if _maritime_gives_only_junk(trade) else 1
-                cand = (2, fuel_get, junk, after_hand, rate, trade)
-                if best is None or cand < best:
-                    best = cand
-        return None if best is None else best[-1]
