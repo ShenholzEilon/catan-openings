@@ -573,6 +573,20 @@ def _can_still_offer(state) -> bool:
     return len(spent) < OFFER_CAP
 
 
+def _offer_legal_now(state, playable_actions) -> bool:
+    """False during road-building / pre-roll forced roads (OFFER_TRADE is rejected)."""
+    if state.current_prompt != ActionPrompt.PLAY_TURN:
+        return False
+    if getattr(state, "is_road_building", False):
+        return False
+    # Free-road / card follow-ups only expose BUILD_ROAD — no END_TURN yet.
+    if not any(a.action_type == ActionType.END_TURN for a in playable_actions):
+        return False
+    from catanatron.state_functions import player_has_rolled
+
+    return bool(player_has_rolled(state, state.current_color()))
+
+
 def _synth_city_chase_offer(state, color, need: str):
     """Invent a 1:1 junk→need offer (Catanatron playable_actions never includes offers)."""
     if not _can_still_offer(state):
@@ -857,7 +871,7 @@ class V89PortBuildPlayer(V89Player):
             or _protecting_city_fuel(game.state, self.color)
         ):
             return None
-        # Roll / robber / discard first — chase on the main turn body.
+        # Roll / robber / discard / road-building card follow-up first.
         if any(
             a.action_type
             in (
@@ -867,6 +881,8 @@ class V89PortBuildPlayer(V89Player):
             )
             for a in playable_actions
         ):
+            return None
+        if getattr(game.state, "is_road_building", False):
             return None
         need = _city_one_card_short(game.state, self.color)
         if need is None:
@@ -893,6 +909,8 @@ class V89PortBuildPlayer(V89Player):
                 best = cand
         if best is not None:
             return best[-1]
+        if not _offer_legal_now(game.state, playable_actions):
+            return None
         # Prefer an offer that asks for the missing city card.
         for offer in playable_actions:
             if offer.action_type != ActionType.OFFER_TRADE:
@@ -1175,6 +1193,18 @@ class V89PortBuildPlayer(V89Player):
         """Skip offering when a build is ready, or this turn already hit the complete-cap."""
         if action.action_type != ActionType.OFFER_TRADE:
             return action
+        # Road-building card / free-road follow-up: OFFER is illegal (often pre-roll).
+        if not _offer_legal_now(game.state, playable_actions):
+            V89PortBuildPlayer.suppressed_offers += 1
+            road = next(
+                (
+                    a
+                    for a in playable_actions
+                    if a.action_type == ActionType.BUILD_ROAD
+                ),
+                None,
+            )
+            return road or (list(playable_actions) or [action])[0]
         build = self._best_build(playable_actions)
         if build is not None:
             V89PortBuildPlayer.suppressed_offers += 1
