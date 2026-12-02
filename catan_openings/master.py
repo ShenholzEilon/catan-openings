@@ -15,7 +15,7 @@ from catanatron.players.value import get_value_fn
 from .board import build_port_map
 from .lookahead import SetupOutlook, finish_setup
 from .opening import pair_score, vertex_score
-from .simulate import PlayoutStats, Simulator
+from .simulate import PlayoutStats, Simulator, assign_tested_seat
 
 RESOURCE_ORDER = ("WOOD", "BRICK", "SHEEP", "WHEAT", "ORE")
 MIN_FINALISTS = 3
@@ -234,6 +234,7 @@ def recommend_pick(
     map_ = state.board.map
     color = state.current_color()
     seat = state.colors.index(color) + 1
+    assign_tested_seat(game, color)
     port_map = build_port_map(map_)
 
     settle_actions = {a.value: a for a in _actions_of(game, ActionType.BUILD_SETTLEMENT)}

@@ -26,10 +26,18 @@ OPPONENT_CLS = V89HumanTradePlayer
 
 
 def player_for_color(color: Color):
-    """Orange runs PortBuild; RED/WHITE/BLUE run human-trade v89w."""
+    """Default seating: Orange runs PLAYER_CLS, the rest OPPONENT_CLS (see ``assign_tested_seat``)."""
     if color == Color.ORANGE:
         return PLAYER_CLS(color)
     return OPPONENT_CLS(color)
+
+
+def assign_tested_seat(game: Game, color: Color) -> None:
+    """The seat being evaluated runs PLAYER_CLS; every other seat runs OPPONENT_CLS."""
+    game.state.players = [
+        PLAYER_CLS(p.color) if p.color == color else OPPONENT_CLS(p.color)
+        for p in game.state.players
+    ]
 
 Progress = Callable[[int, int], None]
 

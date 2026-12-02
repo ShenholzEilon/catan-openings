@@ -492,11 +492,100 @@ def _engine_until_first_city(state, color) -> bool:
     return _port_city_engine(state, color) and not state.buildings_by_color[color][CITY]
 
 
+def _production_per_round(state, color) -> list[float]:
+    """Expected cards of each resource per full table round (robbed hex excluded)."""
+    from catanatron.models.enums import CITY, SETTLEMENT
+
+    prod = [0.0] * 5
+    robber = state.board.map.tiles.get(state.board.robber_coordinate)
+    rolls = len(state.colors)
+    for kind, mult in ((SETTLEMENT, 1), (CITY, 2)):
+        for n in state.buildings_by_color[color][kind]:
+            for t in state.board.map.adjacent_tiles.get(n, []):
+                if t.resource is None or not t.number or t is robber:
+                    continue
+                prod[_RES.index(str(t.resource))] += mult * (6 - abs(7 - int(t.number))) / 36 * rolls
+    return prod
+
+
+def _rounds_to_afford(state, color, recipe, prod=None, hand=None) -> float:
+    """Expected rounds until ``recipe`` (5 counts) is payable, trading spares at our rates."""
+    prod = _production_per_round(state, color) if prod is None else prod
+    hand = _hand_counts(state, color) if hand is None else hand
+    rates = [_best_trade_rate(state, color, r) for r in _RES]
+    for step in range(0, 121):
+        t = step / 4
+        have = [hand[i] + prod[i] * t for i in range(5)]
+        deficit = sum(max(0.0, recipe[i] - have[i]) for i in range(5))
+        spare = sum(max(0.0, have[i] - recipe[i]) / rates[i] for i in range(5))
+        if deficit <= spare + 1e-9:
+            return t
+    return float("inf")
+
+
+def _roads_to_open_spot(state, color, max_roads: int = 3) -> int | None:
+    """Fewest new roads to reach a legal settlement spot (None if none within reach)."""
+    from catanatron.models.board import STATIC_GRAPH
+
+    board = state.board
+    if board.buildable_node_ids(color):
+        return 0
+    land = set(board.map.land_nodes)
+    buildable = set(board.board_buildable_ids)
+    frontier = {
+        n for n in _road_network_nodes(state, color)
+        if board.get_node_color(n) in (None, color)
+    }
+    seen = set(frontier)
+    for d in range(1, max_roads + 1):
+        nxt = set()
+        for a in frontier:
+            for b in STATIC_GRAPH.neighbors(a):
+                if b not in land or b in seen:
+                    continue
+                if board.get_edge_color((a, b)) not in (None, color):
+                    continue
+                if b in buildable:
+                    return d
+                if board.get_node_color(b) in (None, color):
+                    nxt.add(b)
+        seen |= nxt
+        frontier = nxt
+    return None
+
+
+def _city_plan(state, color) -> bool:
+    """Choose cities over expansion when a city is the faster next VP.
+
+    Generic: compares expected rounds to afford a city vs a settlement plus the roads
+    to the nearest legal spot, from this seat's production, hand and trade rates.
+    """
+    from catanatron.models.enums import CITY, SETTLEMENT
+
+    bc = state.buildings_by_color[color]
+    if not bc[SETTLEMENT] or len(bc[CITY]) >= 4:
+        return False
+    prod = _production_per_round(state, color)
+    hand = _hand_counts(state, color)
+    city = [0, 0, 0, 0, 0]
+    city[_ORE_I], city[_WHEAT_I] = 3, 2
+    t_city = _rounds_to_afford(state, color, city, prod, hand)
+    roads = _roads_to_open_spot(state, color) if len(bc[SETTLEMENT]) + len(bc[CITY]) < 9 else None
+    if roads is None or len(bc[SETTLEMENT]) >= 5:
+        return True
+    settle = [0, 0, 0, 0, 0]
+    for i in (_WOOD_I, _BRICK_I, _SHEEP_I, _WHEAT_I):
+        settle[i] = 1
+    settle[_WOOD_I] += roads
+    settle[_BRICK_I] += roads
+    return t_city <= _rounds_to_afford(state, color, settle, prod, hand)
+
+
 def _hunting_first_city(state, color) -> bool:
     """Push hard for the first city after expand-first.
 
-    Port-city engine seats hunt even with an empty hand after the expand settle.
-    Other seats hunt when ore+wheat are already in hand.
+    Only when a city is our faster next VP (``_city_plan``). Port-city engine seats
+    then hunt even with an empty hand; others when ore+wheat are already in hand.
     """
     from catanatron.models.enums import CITY, SETTLEMENT
 
@@ -506,6 +595,8 @@ def _hunting_first_city(state, color) -> bool:
         return False
     if not state.buildings_by_color[color][SETTLEMENT]:
         return False
+    if not _city_plan(state, color):
+        return False
     if _port_city_engine(state, color):
         return True
     return _hand_has_ore_and_wheat(state, color)
@@ -514,7 +605,7 @@ def _hunting_first_city(state, color) -> bool:
 def _protecting_city_fuel(state, color) -> bool:
     """Save ore/wheat for cities after expand-first ends.
 
-    - Expand-first: off.
+    - Expand-first, or expansion is our faster next VP: off.
     - First-city hunt (engine or ore+wheat in hand): on.
     - Else: only when the hand is already close (2W+1O or 2O+1W).
     """
@@ -523,6 +614,8 @@ def _protecting_city_fuel(state, color) -> bool:
     if _in_expand_first(state, color):
         return False
     if not state.buildings_by_color[color][SETTLEMENT]:
+        return False
+    if not _city_plan(state, color):
         return False
     if _hunting_first_city(state, color):
         return True
@@ -1336,13 +1429,16 @@ class V89PortBuildPlayer(V89HumanTradePlayer):
       hold roads, hunt city, force shortfall ports at hand ≥4; one-card-short chase
       wheat/ore. While saving for a city no trade may raise the effective shortfall
       (spare ore/wheat counted at our own best port rate).
-    - Ore/wheat seats: no DEV before the 1st city unless hand > 7; after it, settle >
-      dev > road/end (keep ore/wheat when one card from the next city). Over 7 at end
-      of turn: spend instead of discarding.
+    - Plan (``_city_plan``, recomputed every turn): city vs expand by expected rounds to
+      the next VP from our own production, hand, trade rates and roads to a legal spot.
+      Every city-only rule (hunt, ore/wheat protection, dev timing) needs the city plan.
+    - City plan: no DEV before the 1st city unless a discard is likely; after it, settle
+      > dev > road/end (keep cards when one card from the next build).
     - City target: settlement whose pips are scarcest for the plan (`_city_node_value`).
     - Roads: steer toward stronger expand targets when not holding / hunting.
 
-    Non-Orange seats use ``V89HumanTradePlayer`` (see ``simulate.new_game``).
+    Used for the seat being evaluated; the others use ``V89HumanTradePlayer``
+    (``simulate.assign_tested_seat``).
     """
 
     LABEL = "v89w-port-build"
@@ -1479,12 +1575,12 @@ class V89PortBuildPlayer(V89HumanTradePlayer):
         return self._spend_down_if_risky(game, playable_actions, action)
 
     def _dev_and_overweight_policy(self, game, playable_actions, action):
-        """Dev timing and over-7 spending for seats that produce ore + wheat.
+        """Dev timing for seats that produce ore + wheat, under the city plan only.
 
-        - Before the first city: no dev card unless holding is risky (a dev beats a discard).
-        - After the first city: city > settlement > dev, but never spend the last cards of a
-          city or settlement that is one card away.
-        - Ending the turn when a discard is likely (``_discard_risky``): spend instead.
+        - City plan, before the first city: no dev card unless holding is risky.
+        - After the first city: settlement first; under the city plan a dev beats a road
+          or ending the turn, but never spends the last cards of a build one card away.
+        - Expand plan (``_city_plan`` false): roads and end-turns are left to the net.
         """
         from catanatron.models.enums import CITY
 
@@ -1494,6 +1590,7 @@ class V89PortBuildPlayer(V89HumanTradePlayer):
         if not _has_ore_wheat_production(state, self.color):
             return action
         has_city = bool(state.buildings_by_color[self.color][CITY])
+        city_plan = _city_plan(state, self.color)
         over = _discard_risky(state, self.color)
         dev = next(
             (a for a in playable_actions if a.action_type == ActionType.BUY_DEVELOPMENT_CARD),
@@ -1502,14 +1599,19 @@ class V89PortBuildPlayer(V89HumanTradePlayer):
         settles = [a for a in playable_actions if a.action_type == ActionType.BUILD_SETTLEMENT]
         end = next((a for a in playable_actions if a.action_type == ActionType.END_TURN), None)
 
-        if action.action_type == ActionType.BUY_DEVELOPMENT_CARD and not has_city and not over:
+        if (
+            action.action_type == ActionType.BUY_DEVELOPMENT_CARD
+            and not has_city
+            and not over
+            and city_plan
+        ):
             V89PortBuildPlayer.dev_holds += 1
             return end or action
 
         if has_city and action.action_type in (ActionType.END_TURN, ActionType.BUILD_ROAD):
             if settles:
                 return _best_expand_settle(state, self.color, playable_actions) or settles[0]
-            if dev is not None and not _dev_breaks_near_build(state, self.color):
+            if city_plan and dev is not None and not _dev_breaks_near_build(state, self.color):
                 V89PortBuildPlayer.dev_buys += 1
                 return dev
         return action
