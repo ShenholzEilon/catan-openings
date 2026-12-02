@@ -142,9 +142,12 @@ def normalize_progress(progress) -> dict:
 
     build_order is the chronological settle/city sequence (global seq) so we can
     recover each player's building priorities from a master game.
+
+    turns is an optional post-setup table-turn log: each entry is
+    ``{turn, builds:[{kind,color,node|edge}, ...]}`` (empty builds = skipped turn).
     """
     if progress is None:
-        return {"buildings": [], "roads": [], "build_order": []}
+        return {"buildings": [], "roads": [], "build_order": [], "turns": []}
     if not isinstance(progress, dict):
         raise ValueError("progress must be an object")
     buildings = []
@@ -187,7 +190,75 @@ def normalize_progress(progress) -> dict:
             raise ValueError(f"build_order[{i}]: bad kind {kind}")
         seq = int(raw.get("seq", i + 1))
         build_order.append({"seq": seq, "color": color, "kind": kind, "node": node})
-    return {"buildings": buildings, "roads": roads, "build_order": build_order}
+    turns = []
+    seen_turns: set[int] = set()
+    for i, raw in enumerate(progress.get("turns") or []):
+        if not isinstance(raw, dict):
+            raise ValueError(f"turns[{i}] must be an object")
+        turn_n = int(raw["turn"])
+        if turn_n < 1:
+            raise ValueError(f"turns[{i}]: turn must be >= 1")
+        if turn_n in seen_turns:
+            raise ValueError(f"duplicate turn {turn_n}")
+        seen_turns.add(turn_n)
+        builds = []
+        for j, b in enumerate(raw.get("builds") or []):
+            if not isinstance(b, dict):
+                raise ValueError(f"turns[{i}].builds[{j}] must be an object")
+            kind = str(b.get("kind", "")).lower()
+            color = str(b["color"]).upper()
+            if color not in PLAYER_COLORS:
+                raise ValueError(f"turns[{i}].builds[{j}]: bad color {color}")
+            if kind == "road":
+                edge = tuple(sorted(int(x) for x in b["edge"]))
+                if len(edge) != 2:
+                    raise ValueError(f"turns[{i}].builds[{j}]: road edge must be [a, b]")
+                builds.append({"kind": "road", "edge": list(edge), "color": color})
+            elif kind in BUILDING_KINDS:
+                builds.append(
+                    {"kind": kind, "node": int(b["node"]), "color": color}
+                )
+            else:
+                raise ValueError(f"turns[{i}].builds[{j}]: bad kind {kind}")
+        turns.append({"turn": turn_n, "builds": builds})
+    turns.sort(key=lambda t: t["turn"])
+    # When a turn log exists it is the chronology of truth. Rebuild midgame
+    # settle/city steps from turns so a stale/hand-edited build_order cannot
+    # disagree (e.g. S36 before S49 while turns show S49 first).
+    if turns:
+        open_part: list[dict] = []
+        seen_open: set[int] = set()
+        for e in build_order:
+            if e["kind"] != "settlement":
+                break
+            if e["node"] in seen_open:
+                continue
+            open_part.append(
+                {"color": e["color"], "kind": "settlement", "node": e["node"]}
+            )
+            seen_open.add(e["node"])
+            if len(open_part) == 8:
+                break
+        mid: list[dict] = []
+        for t in turns:
+            for b in t["builds"]:
+                if b["kind"] in BUILDING_KINDS:
+                    mid.append(
+                        {
+                            "color": b["color"],
+                            "kind": b["kind"],
+                            "node": int(b["node"]),
+                        }
+                    )
+        build_order = [
+            {"seq": i + 1, **e} for i, e in enumerate(open_part + mid)
+        ]
+    return {
+        "buildings": buildings,
+        "roads": roads,
+        "build_order": build_order,
+        "turns": turns,
+    }
 
 
 def normalize_endgame(endgame, seat_colors: list[str]) -> dict:
@@ -779,6 +850,7 @@ class Calibrator:
                     "buildings": len(progress.get("buildings") or []),
                     "roads": len(progress.get("roads") or []),
                     "build_order": len(progress.get("build_order") or []),
+                    "turns": len(progress.get("turns") or []),
                     "has_endgame": bool(entry.get("endgame")),
                     "sim_picks": len(entry.get("picks") or []),
                     "sim_pick_nums": entry.get("sim_picks"),

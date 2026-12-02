@@ -315,6 +315,21 @@ def _preplaced_road_at(game: Game, color: Color, node: int) -> tuple[int, int] |
     return None
 
 
+def seed_playout(g: Game, seed: int) -> None:
+    """Give one playout its own dice + dev deck.
+
+    Catanatron seeds the *global* RNG when a Game is built, so copies of one base game
+    in different pool workers would otherwise roll identical dice. Call this on every
+    copy before playing it out (any local script that runs games in parallel too).
+    """
+    random.seed(seed)
+    rng = random.Random(seed)
+    g.random = rng
+    g.state.random = rng
+    deck = g.state.development_listdeck
+    g.state.development_listdeck = rng.sample(deck, len(deck))
+
+
 def _play_chunk(args):
     key, game, color, seeds = args
     wins = 0
@@ -325,11 +340,7 @@ def _play_chunk(args):
     pre_road = _preplaced_road_at(game, color, key) if isinstance(key, int) else None
     for seed in seeds:
         g = game.copy()
-        rng = random.Random(seed)
-        g.random = rng
-        g.state.random = rng
-        deck = g.state.development_listdeck
-        g.state.development_listdeck = rng.sample(deck, len(deck))
+        seed_playout(g, seed)
         setup, road = _finish_setup(g, color, seed)
         if road is None:
             road = pre_road

@@ -68,8 +68,8 @@
     <input type="checkbox" id="shownums" onchange="showNumbers()"> Show all node numbers
   </label>
   <p class="muted" style="margin-top:8px;">
-    Enter a real master game: board → 8 opens (settle+road each) → final pieces → endgame →
-    <b>Save master board</b> (reload anytime). Sims are optional later.
+    Enter a real master game: map → <b>Game entry</b> (8 opens, then turn log) → endgame →
+    <b>Save master board</b>. Sims are optional later.
   </p>
   <p class="muted"><a href="/">← Back to trainer</a></p>
 </div>
@@ -92,7 +92,7 @@ const MAX_PORTS = 9;
 
 const svg = document.getElementById("board");
 const panel = document.getElementById("panel");
-const DRAFT_KEY = "catan_calibrate_draft_v1";
+const DRAFT_KEY = "catan_calibrate_draft_v2";
 let tiles = [], ports = [], harborSlots = [], seats = [...COLORS];
 let opening = []; // [{settlement, road:[a,b]}, ...] snake order
 let pendingSettle = null; // node waiting for its opening road
@@ -104,7 +104,7 @@ let priorPicks = []; // completed pick results from a checkpoint
 let resumeState = null; // mid-pick resume snapshot
 let gamesDoneVal = 0;
 let flash = null;
-let progress = { buildings: [], roads: [], build_order: [] };
+let progress = { buildings: [], roads: [], build_order: [], turns: [] };
 let endgame = {};
 let pieceKind = "road"; // road | settlement | city | erase
 let pieceColor = "RED";
@@ -113,8 +113,10 @@ let edgeSet = new Set();
 let draftReady = false; // don't autosave during boot wipe
 let showNodeNums = false;
 let nodeNumsLayer = null;
+let timelineTurn = 1; // post-setup table turn currently being recorded
+let timelineActive = false; // false until user finishes opens and clicks Start
 function settlements() { return opening.map(o => o.settlement); }
-function emptyProgress() { return { buildings: [], roads: [], build_order: [] }; }
+function emptyProgress() { return { buildings: [], roads: [], build_order: [], turns: [] }; }
 function draftSnapshot() {
   return {
     tiles, ports, harborSlots, seats,
@@ -123,8 +125,9 @@ function draftSnapshot() {
       buildings: progress.buildings || [],
       roads: progress.roads || [],
       build_order: progress.build_order || [],
+      turns: progress.turns || [],
     },
-    endgame, mode, pieceKind, pieceColor,
+    endgame, mode, pieceKind, pieceColor, timelineTurn, timelineActive,
     round1Val, round2Val, checkpointEveryVal, simPicks, priorPicks, resumeState, gamesDoneVal,
     caseIdVal, noteVal, geometry,
     savedAt: Date.now(),
@@ -154,14 +157,18 @@ function applyDraft(d) {
     buildings: (d.progress && d.progress.buildings) || [],
     roads: (d.progress && d.progress.roads) || [],
     build_order: (d.progress && d.progress.build_order) || [],
+    turns: (d.progress && d.progress.turns) || [],
   };
   endgame = blankEndgame();
   if (d.endgame) {
     for (const c of Object.keys(d.endgame)) endgame[c] = { ...endgame[c], ...d.endgame[c] };
   }
-  mode = d.mode || "tiles";
+  mode = d.mode === "settle" ? "final" : (d.mode || "tiles");
   pieceKind = d.pieceKind || "road";
   pieceColor = d.pieceColor || seats[0] || "RED";
+  timelineTurn = Math.max(1, +d.timelineTurn || 1);
+  // Only resume turn-log UI if turns were actually saved (avoid sticky "active" with no Start button).
+  timelineActive = !!(d.progress && d.progress.turns && d.progress.turns.length);
   round1Val = d.round1Val || 100;
   round2Val = d.round2Val != null ? d.round2Val : 400;
   checkpointEveryVal = d.checkpointEveryVal != null ? d.checkpointEveryVal : 500;
@@ -181,6 +188,170 @@ function applyDraft(d) {
 function ensureBuildOrder() {
   if (!progress.build_order) progress.build_order = [];
 }
+function ensureTurns() {
+  if (!progress.turns) progress.turns = [];
+}
+function currentTurnEntry() {
+  ensureTurns();
+  let t = progress.turns.find(x => x.turn === timelineTurn);
+  if (!t) {
+    t = { turn: timelineTurn, builds: [] };
+    progress.turns.push(t);
+    progress.turns.sort((a, b) => a.turn - b.turn);
+  }
+  return t;
+}
+function recordTurnBuild(build) {
+  if (!timelineActive) return;
+  currentTurnEntry().builds.push(build);
+}
+function formatTurnBuild(b) {
+  if (b.kind === "road") return `road ${b.edge[0]}–${b.edge[1]}`;
+  if (b.kind === "city") return `city ${b.node}`;
+  return `settle ${b.node}`;
+}
+function opensReady() {
+  return opening.length === 8 && opening.every(o => o && o.road && o.road.length === 2);
+}
+function openingSetupHtml() {
+  if (!opensReady()) {
+    return `<div class="muted">Finish the 8 opening settle+roads first. Now ${opening.length}/8${pendingSettle!=null?` · waiting road for settle ${pendingSettle}`:""}.</div>`;
+  }
+  const lines = opening.map((o, i) => {
+    const seat = seats[SNAKE[i]];
+    return `<div><span class="swatch" style="background:${PLAYER_COLORS[seat]}"></span>pick ${i + 1}: settle ${o.settlement} · road ${o.road[0]}–${o.road[1]} (${seat})</div>`;
+  }).join("");
+  return `<div><b>Setup (opens)</b><div class="muted">Recorded in the opening snake — kept as-is.</div>${lines}</div>`;
+}
+function turnLogStatusHtml() {
+  if (!opensReady()) {
+    return `<div class="err" style="margin-top:8px">
+      Turn recording locked — opens are <b>${opening.length}/8</b> settle+roads
+      ${pendingSettle!=null ? `(place the yellow road for settle <b>${pendingSettle}</b> next)` : "(each pick needs settle <b>and</b> its road)"}.
+    </div>`;
+  }
+  if (!timelineActive) {
+    return `<div class="okmsg" style="margin-top:8px">
+      <div><b>Opens complete (8/8).</b> Click to begin post-setup turns:</div>
+      <div class="row" style="margin-top:8px">
+        <button class="btn" onclick="startTimelineRecording()">Start turn recording (turn 1)</button>
+      </div>
+    </div>`;
+  }
+  return `<div class="okmsg" style="margin-top:8px">
+    Turn recording <b>ON</b> — turn ${timelineTurn}. Use Final board to paint / Skip / Next.
+    <button class="btn secondary small" onclick="startTimelineRecording()">Restart from turn 1</button>
+  </div>`;
+}
+function timelineHtml() {
+  ensureTurns();
+  let html = `<div style="margin-top:8px">${openingSetupHtml()}</div>`;
+  html += turnLogStatusHtml();
+  if (!opensReady() || !timelineActive) return html;
+  const cur = currentTurnEntry();
+  const curLine = cur.builds.length
+    ? cur.builds.map(b => `<span class="swatch" style="background:${PLAYER_COLORS[b.color]}"></span>${formatTurnBuild(b)}`).join(", ")
+    : "<span class='muted'>nothing yet — paint on the board, or Skip</span>";
+  let past = progress.turns
+    .filter(t => t.turn !== timelineTurn)
+    .map(t => {
+      const body = t.builds.length
+        ? t.builds.map(b => `<span class="swatch" style="background:${PLAYER_COLORS[b.color]}"></span>${formatTurnBuild(b)}`).join(", ")
+        : "<span class='muted'>skip</span>";
+      return `<div><b>t${t.turn}</b>: ${body}</div>`;
+    })
+    .join("");
+  if (!past) past = `<div class="muted">No earlier turns logged.</div>`;
+  html += `<div style="margin-top:10px"><b>Turn log</b>
+    <div class="muted">Post-setup table turns. Paint roads / settles / cities for this turn, then Next — or Skip if nothing was built.</div>
+    <div class="row" style="margin-top:6px">
+      <b>Recording turn</b>
+      <input id="timelineTurnInput" type="number" min="1" value="${timelineTurn}" style="width:70px" onchange="setTimelineTurn(+this.value)">
+      <button class="btn secondary small" onclick="skipTimelineTurn()">Skip (nothing)</button>
+      <button class="btn small" onclick="nextTimelineTurn()">Next turn</button>
+      <button class="btn secondary small" onclick="undoTimelineBuild()">Undo last on this turn</button>
+    </div>
+    <div style="margin-top:6px"><b>t${timelineTurn} now:</b> ${curLine}</div>
+    <div style="margin-top:6px; max-height:160px; overflow:auto">${past}</div>
+  </div>`;
+  return html;
+}
+window.startTimelineRecording = () => {
+  if (!opensReady()) {
+    flash = { kind: "err", text: `Need 8 opening settle+roads first (now ${opening.length}/8)` };
+    renderPanel();
+    return;
+  }
+  progress.turns = [];
+  timelineActive = true;
+  timelineTurn = 1;
+  ensureTurns();
+  roadFrom = null;
+  mode = "final";
+  seedProgressFromSnake();
+  pieceColor = seats[0] || "RED";
+  flash = { kind: "ok", text: "Turn recording started — paint builds for turn 1 (or Skip)" };
+  drawBoard(); renderPanel();
+};
+window.setTimelineTurn = (n) => {
+  timelineTurn = Math.max(1, Math.floor(+n || 1));
+  roadFrom = null;
+  flash = null;
+  drawBoard(); renderPanel();
+};
+window.skipTimelineTurn = () => {
+  if (!timelineActive) return;
+  currentTurnEntry(); // keep an empty entry for this turn
+  timelineTurn += 1;
+  roadFrom = null;
+  flash = { kind: "ok", text: `Skipped turn ${timelineTurn - 1} → now turn ${timelineTurn}` };
+  drawBoard(); renderPanel();
+};
+window.nextTimelineTurn = () => {
+  if (!timelineActive) return;
+  currentTurnEntry();
+  const n = currentTurnEntry().builds.length;
+  timelineTurn += 1;
+  roadFrom = null;
+  flash = { kind: "ok", text: n ? `Turn ${timelineTurn - 1} saved (${n} build${n===1?"":"s"}) → turn ${timelineTurn}` : `Turn ${timelineTurn - 1} empty → turn ${timelineTurn}` };
+  drawBoard(); renderPanel();
+};
+window.undoTimelineBuild = () => {
+  if (!timelineActive) return;
+  const t = currentTurnEntry();
+  if (!t.builds.length) {
+    flash = { kind: "err", text: `Nothing to undo on turn ${timelineTurn}` };
+    renderPanel();
+    return;
+  }
+  const last = t.builds.pop();
+  // Best-effort: remove the matching final-board piece if it was only logged here.
+  if (last.kind === "road") {
+    const k = edgeKey(last.edge[0], last.edge[1]);
+    const still = progress.turns.some(tr => tr.builds.some(b => b.kind === "road" && edgeKey(b.edge[0], b.edge[1]) === k));
+    if (!still) progress.roads = progress.roads.filter(r => edgeKey(r.edge[0], r.edge[1]) !== k);
+  } else {
+    const still = progress.turns.some(tr => tr.builds.some(b => b.kind !== "road" && b.node === last.node));
+    if (!still) {
+      const snakeIdx = settlements().indexOf(last.node);
+      if (last.kind === "city" && snakeIdx >= 0) {
+        const b = buildingAt(last.node);
+        if (b) b.kind = "settlement";
+        // drop last city step from build_order if present
+        ensureBuildOrder();
+        for (let i = progress.build_order.length - 1; i >= 0; i--) {
+          const e = progress.build_order[i];
+          if (e.node === last.node && e.kind === "city") { progress.build_order.splice(i, 1); break; }
+        }
+      } else if (snakeIdx < 0) {
+        progress.buildings = progress.buildings.filter(b => b.node !== last.node);
+        removeBuildOrderForNode(last.node);
+      }
+    }
+  }
+  flash = { kind: "ok", text: `Removed ${formatTurnBuild(last)} from turn ${timelineTurn}` };
+  drawBoard(); renderPanel();
+};
 function nextBuildSeq() {
   ensureBuildOrder();
   let max = 0;
@@ -327,8 +498,7 @@ function roadAt(a, b) {
 }
 
 function seedProgressFromSnake() {
-  if (opening.length !== 8) return;
-  for (let i = 0; i < 8; i++) {
+  for (let i = 0; i < opening.length; i++) {
     const node = opening[i].settlement;
     const color = seats[SNAKE[i]];
     const existing = buildingAt(node);
@@ -339,7 +509,7 @@ function seedProgressFromSnake() {
       progress.roads.push({ edge: [...r].sort((a, b) => a - b), color });
     }
   }
-  seedBuildOrderFromSnake();
+  if (opening.length === 8) seedBuildOrderFromSnake();
 }
 
 function drawBoard() {
@@ -406,8 +576,8 @@ function drawBoard() {
   opening.forEach((o, i) => { if (o.road) drawRoad(o.road, seats[SNAKE[i]]); });
   for (const r of progress.roads) drawRoad(r.edge, r.color);
 
-  // Legal opening-road highlights
-  if (mode === "settle" && pendingSettle != null) {
+  // Legal opening-road highlights while placing the 8 opens on Game entry
+  if (mode === "final" && !opensReady() && pendingSettle != null) {
     for (const e of (geometry.edges || [])) {
       if (e[0] !== pendingSettle && e[1] !== pendingSettle) continue;
       const a = geometry.nodes[String(e[0])], b = geometry.nodes[String(e[1])];
@@ -478,7 +648,15 @@ function drawBoard() {
     }, numsG, id);
 
     // Hit targets last so settlements/cities are clickable for roads / edits.
-    if (mode === "final") {
+    if (mode === "final" && !opensReady()) {
+      // Same as opening snake: settle then yellow road, until 8/8.
+      if (pendingSettle == null && snakeIdx < 0 && opening.length < 8) {
+        const c = el("circle", { cx: xy[0], cy: xy[1], r: 8, fill: "#fff", opacity: 0.25, class: "legal" }, hitG);
+        c.addEventListener("click", () => startOpeningSettle(n));
+      } else if (pendingSettle === n) {
+        el("circle", { cx: xy[0], cy: xy[1], r: 10, fill: "#f1c40f", stroke: "#1b2631", "stroke-width": 2 }, hitG);
+      }
+    } else if (mode === "final") {
       const selected = pieceKind === "road" && roadFrom === n;
       const c = el("circle", {
         cx: xy[0], cy: xy[1], r: b ? 14 : 9,
@@ -488,13 +666,6 @@ function drawBoard() {
         style: "cursor:pointer",
       }, hitG);
       c.addEventListener("click", () => clickFinalNode(n));
-    } else if (mode === "settle") {
-      if (pendingSettle == null && snakeIdx < 0 && opening.length < 8) {
-        const c = el("circle", { cx: xy[0], cy: xy[1], r: 8, fill: "#fff", opacity: 0.25, class: "legal" }, hitG);
-        c.addEventListener("click", () => startOpeningSettle(n));
-      } else if (pendingSettle === n) {
-        el("circle", { cx: xy[0], cy: xy[1], r: 10, fill: "#f1c40f", stroke: "#1b2631", "stroke-width": 2 }, hitG);
-      }
     }
   }
   showNumbers();
@@ -573,7 +744,11 @@ function completeOpeningRoad(other) {
     road: [pendingSettle, other].sort((a, b) => a - b),
   });
   pendingSettle = null;
-  flash = null;
+  // Keep board pieces in sync when placing opens from Game entry.
+  seedProgressFromSnake();
+  flash = opening.length === 8
+    ? { kind: "ok", text: "All 8 opens done — click Start turn recording" }
+    : null;
   drawBoard(); renderPanel();
 }
 function undoSettle() {
@@ -589,6 +764,8 @@ function clearSettles() {
   opening = [];
   pendingSettle = null;
   progress = emptyProgress();
+  timelineTurn = 1;
+  timelineActive = false;
   roadFrom = null;
   drawBoard(); renderPanel();
 }
@@ -598,6 +775,10 @@ function clickFinalNode(n) {
     progress.buildings = progress.buildings.filter(b => b.node !== n);
     progress.roads = progress.roads.filter(r => r.edge[0] !== n && r.edge[1] !== n);
     removeBuildOrderForNode(n);
+    ensureTurns();
+    progress.turns.forEach(t => {
+      t.builds = t.builds.filter(b => b.kind === "road" ? (b.edge[0] !== n && b.edge[1] !== n) : b.node !== n);
+    });
     roadFrom = null;
     drawBoard(); renderPanel();
     return;
@@ -615,13 +796,15 @@ function clickFinalNode(n) {
       drawBoard(); renderPanel();
       return;
     }
+    const edge = [roadFrom, n].sort((a, b) => a - b);
     const existing = roadAt(roadFrom, n);
     if (existing) {
       // replace color
       existing.color = pieceColor;
     } else {
-      progress.roads.push({ edge: [roadFrom, n].sort((a, b) => a - b), color: pieceColor });
+      progress.roads.push({ edge: [...edge], color: pieceColor });
     }
+    recordTurnBuild({ kind: "road", edge: [...edge], color: pieceColor });
     roadFrom = null;
     flash = null;
     drawBoard(); renderPanel();
@@ -633,10 +816,14 @@ function clickFinalNode(n) {
     const changed = existing.color !== pieceColor || existing.kind !== pieceKind;
     existing.color = pieceColor;
     existing.kind = pieceKind;
-    if (changed) recordBuild(pieceColor, pieceKind, n);
+    if (changed) {
+      recordBuild(pieceColor, pieceKind, n);
+      recordTurnBuild({ kind: pieceKind, node: n, color: pieceColor });
+    }
   } else {
     progress.buildings.push({ node: n, color: pieceColor, kind: pieceKind });
     recordBuild(pieceColor, pieceKind, n);
+    recordTurnBuild({ kind: pieceKind, node: n, color: pieceColor });
   }
   drawBoard(); renderPanel();
 }
@@ -650,6 +837,9 @@ window.clearProgressExtras = () => {
     edge: [...o.road], color: seats[SNAKE[i]],
   }));
   progress.build_order = [];
+  progress.turns = [];
+  timelineTurn = 1;
+  timelineActive = false;
   seedBuildOrderFromSnake();
   roadFrom = null;
   drawBoard(); renderPanel();
@@ -683,12 +873,20 @@ window.undoLastBuild = () => {
 
 function setMode(m) {
   rememberForm();
-  mode = m;
+  mode = m === "settle" ? "final" : m;
   if (m !== "tiles") selectedTile = null;
   if (m !== "ports") selectedSlot = null;
   if (m === "final") {
     seedProgressFromSnake();
     pieceColor = seats[0] || "RED";
+    ensureTurns();
+    // Don't auto-start turn log — wait for Start after opens are done.
+    if (!progress.turns.length) {
+      timelineTurn = 1;
+      timelineActive = false;
+    } else {
+      timelineActive = true;
+    }
   }
   if (m !== "final") roadFrom = null;
   drawBoard();
@@ -769,12 +967,25 @@ function editorHtml() {
     return body;
   }
   if (mode === "final") {
+    if (!opensReady()) {
+      return `<div class="editor">
+        <h4>Step 1 — Opening placements (${opening.length}/8)</h4>
+        <div class="muted">Click settle, then its yellow road. Repeat ×8.</div>
+        ${pendingSettle != null ? `<div class="okmsg">Settlement ${pendingSettle} placed — click a yellow road</div>` : ""}
+        ${turnLogStatusHtml()}
+        <div class="row" style="margin-top:6px">
+          <button class="btn secondary small" onclick="undoSettle()" ${opening.length||pendingSettle!=null?"":"disabled"}>Undo last open</button>
+          <button class="btn secondary small" onclick="clearSettles()">Clear opens</button>
+        </div>
+      </div>`;
+    }
     const colorChips = seats.map(c =>
       `<span class="chip ${c===pieceColor?"on":""}" style="background:${PLAYER_COLORS[c]};color:${c==="WHITE"?"#1b2631":"#fff"}" onclick="setPieceColor('${c}')">${c}</span>`
     ).join("");
     return `<div class="editor">
-      <h4>Final board — paint what was built</h4>
-      <div class="muted">Opening snake is seeded. Road: click a settlement (or empty corner), then a yellow edge. You can start from existing houses.</div>
+      <h4>Step 2 — Turn log + midgame pieces</h4>
+      <div class="muted">Opens are done. Click <b>Start turn recording</b>, then paint roads/settles/cities per turn (or Skip).</div>
+      ${timelineHtml()}
       <div style="margin-top:6px"><b>Color:</b> ${colorChips}</div>
       <div style="margin-top:6px"><b>Piece:</b>
         <button class="btn secondary small ${pieceKind==="road"?"active":""}" onclick="setPieceKind('road')">Road</button>
@@ -782,8 +993,8 @@ function editorHtml() {
         <button class="btn secondary small ${pieceKind==="city"?"active":""}" onclick="setPieceKind('city')">City</button>
         <button class="btn danger small ${pieceKind==="erase"?"active":""}" onclick="setPieceKind('erase')">Erase</button>
       </div>
-      <div class="muted" style="margin-top:6px">Buildings ${progress.buildings.length} · Roads ${progress.roads.length} · Order steps ${(progress.build_order||[]).length}${roadFrom!=null?` · road from ${roadFrom}`:""}</div>
-      <div style="margin-top:8px"><b>Build order (priorities)</b><div class="muted">Paint each settle and each city upgrade in chronological order. Cities are their own steps (e.g. settle 22 → settle 5 → city 22). Numbers on pieces = that player's step when last built/upgraded (C = city).</div>${buildOrderHtml()}</div>
+      <div class="muted" style="margin-top:6px">Buildings ${progress.buildings.length} · Roads ${progress.roads.length} · Order steps ${(progress.build_order||[]).length} · Turns ${(progress.turns||[]).length}${roadFrom!=null?` · road from ${roadFrom}`:""}</div>
+      <div style="margin-top:8px"><b>Build order (priorities)</b><div class="muted">Settles/cities only (roads are in opens + turn log). Numbers on pieces = that player's step (C = city).</div>${buildOrderHtml()}</div>
       <div class="row" style="margin-top:6px">
         <button class="btn secondary small" onclick="undoLastBuild()">Undo last settle/city</button>
         <button class="btn secondary small" onclick="clearProgressExtras()">Reset extras (keep opens)</button>
@@ -793,9 +1004,46 @@ function editorHtml() {
   return "";
 }
 
+/** Prefer turn log over a hand-edited build_order when both exist. */
+function rebuildBuildOrderFromTurns() {
+  ensureBuildOrder();
+  const turns = progress.turns || [];
+  if (!turns.length) return;
+  let opens = [];
+  const seen = new Set();
+  for (const e of progress.build_order) {
+    if (e.kind !== "settlement") break;
+    if (seen.has(e.node)) continue;
+    opens.push({ color: e.color, kind: "settlement", node: e.node });
+    seen.add(e.node);
+    if (opens.length === 8) break;
+  }
+  if (opens.length < 8 && opening.length === 8) {
+    opens = opening.map((o, i) => ({
+      color: seats[SNAKE[i]],
+      kind: "settlement",
+      node: o.settlement,
+    }));
+  }
+  const mid = [];
+  for (const t of [...turns].sort((a, b) => a.turn - b.turn)) {
+    for (const b of t.builds || []) {
+      if (b.kind === "settlement" || b.kind === "city") {
+        mid.push({ color: b.color, kind: b.kind, node: b.node });
+      }
+    }
+  }
+  progress.build_order = [...opens, ...mid].map((e, i) => ({
+    seq: i + 1,
+    color: e.color,
+    kind: e.kind,
+    node: e.node,
+  }));
+}
 function casePayload() {
   rememberForm();
   ensureBuildOrder();
+  rebuildBuildOrderFromTurns();
   return {
     tiles, ports, seats,
     opening: opening.map(o => ({ settlement: o.settlement, road: o.road })),
@@ -804,6 +1052,7 @@ function casePayload() {
       buildings: progress.buildings,
       roads: progress.roads,
       build_order: progress.build_order,
+      turns: progress.turns || [],
     },
     endgame,
     round1_games: round1Val,
@@ -851,20 +1100,20 @@ function renderPanel(extra) {
       <b>Edit mode:</b>
       <button class="btn secondary ${mode==="tiles"?"active":""}" onclick="setMode('tiles')">Tiles</button>
       <button class="btn secondary ${mode==="ports"?"active":""}" onclick="setMode('ports')">Ports</button>
-      <button class="btn secondary ${mode==="settle"?"active":""}" onclick="setMode('settle')">Opening snake</button>
-      <button class="btn secondary ${mode==="final"?"active":""}" onclick="setMode('final')">Final board</button>
-      <div class="muted" style="margin-top:6px">Snake: click settle, then its road (×8). Then paint the rest of the game and endgame stats.</div>
+      <button class="btn secondary ${mode==="final"?"active":""}" onclick="setMode('final')">Game entry</button>
+      <div class="muted" style="margin-top:6px">After the map: <b>Game entry</b> = 8 opens → Start turn recording → paint turns.</div>
     </div>
     ${editorHtml()}
     <h3>Seat order (player 1 → 4)</h3>
     <div class="row">${seatSelects()}</div>
-    <h3>Opening snake (${opening.length}/8 settle+road)</h3>
+    <h3>Opens (${opening.length}/8 settle+road)</h3>
     ${pending}
     <div>${snakeLine}</div>
     <div class="row">
       <button class="btn secondary" onclick="undoSettle()" ${opening.length||pendingSettle!=null?"":"disabled"}>Undo</button>
       <button class="btn secondary" onclick="clearSettles()">Clear</button>
     </div>
+    ${turnLogStatusHtml()}
     ${endgameHtml()}
     <h3>Save master board</h3>
     <div class="muted">Writes to <code>master_boards.jsonl</code> so you can reload later and compare bots vs this human line.</div>
@@ -911,6 +1160,8 @@ async function loadTemplate(fresh = true) {
   if (fresh) clearDraft();
   selectedTile = null; selectedSlot = null; flash = null; roadFrom = null; pendingSettle = null;
   progress = emptyProgress();
+  timelineTurn = 1;
+  timelineActive = false;
   endgame = blankEndgame();
   opening = [];
   priorPicks = []; resumeState = null; gamesDoneVal = 0;
@@ -945,6 +1196,7 @@ function applyLoadedEntry(entry) {
     buildings: (entry.progress && entry.progress.buildings) || [],
     roads: (entry.progress && entry.progress.roads) || [],
     build_order: (entry.progress && entry.progress.build_order) || [],
+    turns: (entry.progress && entry.progress.turns) || [],
   };
   endgame = blankEndgame();
   if (entry.endgame) {
@@ -964,6 +1216,15 @@ function applyLoadedEntry(entry) {
   pendingSettle = null;
   mode = "final";
   seedProgressFromSnake();
+  ensureTurns();
+  const maxT = progress.turns.reduce((m, t) => Math.max(m, t.turn), 0);
+  if (maxT > 0) {
+    timelineActive = true;
+    timelineTurn = maxT + 1;
+  } else {
+    timelineActive = false;
+    timelineTurn = 1;
+  }
   if (entry.partial || resumeState || priorPicks.length) {
     flash = {
       kind: "ok",
@@ -988,12 +1249,36 @@ async function preview() {
   drawBoard(); renderPanel();
 }
 
+window.downloadDraftBackup = () => {
+  saveDraft();
+  ensureTurns();
+  const blob = new Blob([JSON.stringify(draftSnapshot(), null, 2)], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `calibrate-draft-backup-${Date.now()}.json`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+  flash = {
+    kind: "ok",
+    text: `Downloaded draft backup (opens ${opening.length}, turns ${(progress.turns || []).length})`,
+  };
+  renderPanel();
+};
 async function saveCase() {
   if (opening.length !== 8 || ports.length !== MAX_PORTS) return;
   seedProgressFromSnake();
-  const res = await api("/api/calibrate/save", casePayload());
+  ensureTurns();
+  const payload = casePayload();
+  const nTurns = (payload.progress.turns || []).length;
+  const res = await api("/api/calibrate/save", payload);
   if (!res.ok) { flash = { kind: "err", text: res.error }; renderPanel(); return; }
-  flash = { kind: "ok", text: `Saved master board ${res.id} → master_boards.jsonl (reloadable)` };
+  const savedTurns = (((res.entry || {}).progress || {}).turns || []).length;
+  flash = {
+    kind: savedTurns === nTurns ? "ok" : "err",
+    text: savedTurns === nTurns
+      ? `Saved ${res.id} · opens 8 · turns ${savedTurns} → master_boards.jsonl`
+      : `Saved ${res.id} but turns mismatch (sent ${nTurns}, wrote ${savedTurns}) — restart trainer.py and save again`,
+  };
   renderPanel();
 }
 
@@ -1129,7 +1414,7 @@ async function loadHistory() {
   const data = await api("/api/calibrate/history");
   if (!data.cases || !data.cases.length) { box.textContent = "No saved master boards yet."; return; }
   box.innerHTML = data.cases.map(c => {
-    const prog = `opens ${c.opening_roads||0}/8 · board b${c.buildings||0}/r${c.roads||0} · order ${c.build_order||0}`;
+    const prog = `opens ${c.opening_roads||0}/8 · board b${c.buildings||0}/r${c.roads||0} · order ${c.build_order||0} · turns ${c.turns||0}`;
     const note = c.note ? ` — ${esc(c.note)}` : "";
     const simBits = [
       c.sim_picks ? `${c.sim_picks} sim results` : null,

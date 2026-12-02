@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import sys
 import types
+from collections import defaultdict
 from pathlib import Path
 
 from catanatron.models.enums import Action, ActionPrompt, ActionType
@@ -491,14 +492,6 @@ def _engine_until_first_city(state, color) -> bool:
     return _port_city_engine(state, color) and not state.buildings_by_color[color][CITY]
 
 
-def _engine_until_second_city(state, color) -> bool:
-    from catanatron.models.enums import CITY
-
-    return _port_city_engine(state, color) and len(
-        state.buildings_by_color[color][CITY]
-    ) < 2
-
-
 def _hunting_first_city(state, color) -> bool:
     """Push hard for the first city after expand-first.
 
@@ -536,33 +529,94 @@ def _protecting_city_fuel(state, color) -> bool:
     return _close_to_city_hand(state, color)
 
 
-def _maritime_spends_needed_city_fuel(action, state, color) -> bool:
-    """True if this maritime spends ore/wheat still required for a city."""
+def _best_trade_rate(state, color, resource: str) -> int:
+    """Cards of ``resource`` we pay per card at our best maritime rate (2, 3 or 4)."""
+    ports = state.board.get_player_port_resources(color)
+    if resource in ports:
+        return 2
+    if None in ports:
+        return 3
+    return 4
+
+
+def _effective_city_shortfall(state, color, counts=None) -> int:
+    """Cards still missing for one city, counting spare ore/wheat as convertible.
+
+    Spare ore above the 3 a city needs can become wheat at our own best rate
+    (and spare wheat above 2 can become ore), so 5 ore + 0 wheat on a 2:1 ore
+    port is 1 short, not 2.
+    """
+    counts = _hand_counts(state, color) if counts is None else counts
+    ore, wheat = counts[_ORE_I], counts[_WHEAT_I]
+    ore_short, wheat_short = max(0, 3 - ore), max(0, 2 - wheat)
+    ore_spare, wheat_spare = max(0, ore - 3), max(0, wheat - 2)
+    wheat_short -= min(wheat_short, ore_spare // _best_trade_rate(state, color, "ORE"))
+    ore_short -= min(ore_short, wheat_spare // _best_trade_rate(state, color, "WHEAT"))
+    return ore_short + wheat_short
+
+
+def _trade_raises_city_shortfall(state, color, give, get) -> bool:
+    """True if giving ``give`` and getting ``get`` (5-vectors) leaves us further from a city."""
     hand = _hand_counts(state, color)
-    gives = _maritime_give_names(action)
-    if hand[_ORE_I] < 3 and "ORE" in gives:
+    after = [hand[i] - int(give[i]) + int(get[i]) for i in range(5)]
+    if any(x < 0 for x in after):
         return True
-    if hand[_WHEAT_I] < 2 and "WHEAT" in gives:
-        return True
-    return False
+    return _effective_city_shortfall(state, color, after) > _effective_city_shortfall(
+        state, color, hand
+    )
+
+
+def _maritime_vectors(action) -> tuple[list[int], list[int]]:
+    give = [0] * 5
+    for r in _maritime_give_names(action):
+        give[_RES.index(r)] += 1
+    get = [0] * 5
+    got = _maritime_gets(action)
+    if got is not None:
+        get[_RES.index(got)] += 1
+    return give, get
+
+
+def _maritime_spends_needed_city_fuel(action, state, color) -> bool:
+    """True if this maritime trade moves us further from a city (spends the ore/wheat reserve)."""
+    give, get = _maritime_vectors(action)
+    return _trade_raises_city_shortfall(state, color, give, get)
 
 
 def _offer_gives_needed_city_fuel(action, state, color) -> bool:
-    """True if our OFFER_TRADE gives away ore/wheat still needed for a city."""
-    hand = _hand_counts(state, color)
-    gives = action.value[0:5]
-    return (hand[_ORE_I] < 3 and int(gives[_ORE_I]) > 0) or (
-        hand[_WHEAT_I] < 2 and int(gives[_WHEAT_I]) > 0
+    """True if our OFFER_TRADE (if accepted) would move us further from a city."""
+    return _trade_raises_city_shortfall(
+        state, color, action.value[0:5], action.value[5:10]
     )
 
 
-def _offer_asks_city_fuel(action, state, color) -> bool:
-    """True if the offer asks for ore/wheat we still need for a city."""
-    hand = _hand_counts(state, color)
-    ask = action.value[5:10]
-    return (hand[_ORE_I] < 3 and int(ask[_ORE_I]) > 0) or (
-        hand[_WHEAT_I] < 2 and int(ask[_WHEAT_I]) > 0
-    )
+def _city_node_value(state, color, node: int) -> float:
+    """How much upgrading ``node`` helps: its pips, weighted toward resources we are short on.
+
+    Weight per resource = what a city + dev + settlement plan spends of it
+    (ore 4, wheat 4, sheep 2, wood 1, brick 1) divided by our current pips of it + 1.
+    Generic: favors doubling scarce plan resources over ones we already flood in.
+    """
+    from catanatron.models.enums import CITY, SETTLEMENT
+
+    demand = {"ORE": 4, "WHEAT": 4, "SHEEP": 2, "WOOD": 1, "BRICK": 1}
+    supply = {r: 0 for r in _RES}
+    for kind, mult in ((SETTLEMENT, 1), (CITY, 2)):
+        for n in state.buildings_by_color[color][kind]:
+            for t in state.board.map.adjacent_tiles.get(n, []):
+                if t.resource is not None and t.number:
+                    supply[str(t.resource)] += mult * (6 - abs(7 - int(t.number)))
+    value = 0.0
+    for t in state.board.map.adjacent_tiles.get(node, []):
+        if t.resource is not None and t.number:
+            r = str(t.resource)
+            value += (6 - abs(7 - int(t.number))) * demand[r] / (supply[r] + 1)
+    return value
+
+
+def _best_city_action(state, color, cities):
+    """Pick which settlement to upgrade (best ``_city_node_value``), not just the lowest id."""
+    return max(cities, key=lambda a: (_city_node_value(state, color, int(a.value)), -int(a.value)))
 
 
 def _can_still_offer(state) -> bool:
@@ -617,6 +671,215 @@ def _public_vp(state, color) -> int:
     from catanatron.state_functions import player_key
 
     return int(state.player_state[f"{player_key(state, color)}_VICTORY_POINTS"])
+
+
+def _tile_pip_dots(tile) -> int:
+    n = getattr(tile, "number", None)
+    return (6 - abs(7 - int(n))) if n else 0
+
+
+def _colors_on_tile(state, coord) -> set:
+    tile = state.board.map.tiles.get(coord)
+    if tile is None or not getattr(tile, "nodes", None):
+        return set()
+    out = set()
+    for node in tile.nodes.values():
+        b = state.board.buildings.get(node)
+        if b is not None:
+            out.add(b[0])
+    return out
+
+
+# Robber resource weights by phase: early game blocks expansion (wood/brick/wheat),
+# late game blocks cities/devs (ore/wheat). Late = leader at _ROBBER_LATE_VP+ public VP.
+_ROBBER_WEIGHTS_EARLY = {"WOOD": 1.5, "BRICK": 1.5, "WHEAT": 1.2, "SHEEP": 1.0, "ORE": 0.8}
+_ROBBER_WEIGHTS_LATE = {"ORE": 1.5, "WHEAT": 1.5, "SHEEP": 1.0, "WOOD": 0.8, "BRICK": 0.8}
+_ROBBER_LATE_VP = 5
+
+
+def _rob_highest_vp_action(state, color, playable_actions):
+    """Human robber: never on our own hex; hit the leader; block the most weighted production.
+
+    Hex value = pips x phase resource weight x opponent buildings on it (city = 2), so a hex
+    shared by several opponents scores higher. Steal from the leader when possible.
+    """
+    from catanatron.models.enums import CITY
+
+    robs = [a for a in playable_actions if a.action_type == ActionType.MOVE_ROBBER]
+    if not robs:
+        return None
+    opps = [c for c in state.colors if c != color]
+    if not opps:
+        return robs[0]
+    top_vp = max(_public_vp(state, c) for c in opps)
+    leaders = {c for c in opps if _public_vp(state, c) == top_vp}
+    weights = _ROBBER_WEIGHTS_LATE if top_vp >= _ROBBER_LATE_VP else _ROBBER_WEIGHTS_EARLY
+
+    best = None
+    best_key = None
+    for a in robs:
+        coord, victim = a.value[0], a.value[1]
+        tile = state.board.map.tiles.get(coord)
+        own = False
+        leader_on = False
+        opp_weight = 0
+        for node in getattr(tile, "nodes", {}).values():
+            b = state.board.buildings.get(node)
+            if b is None:
+                continue
+            if b[0] == color:
+                own = True
+                continue
+            opp_weight += 2 if b[1] == CITY else 1
+            leader_on = leader_on or b[0] in leaders
+        res = getattr(tile, "resource", None)
+        block = _tile_pip_dots(tile) * weights.get(str(res), 0.0) * opp_weight if res else 0.0
+        key = (
+            0 if own else 1,
+            1 if leader_on else 0,
+            block,
+            1 if victim in leaders else 0,
+            _hand_size(state, victim) if victim is not None else -1,
+        )
+        if best is None or key > best_key:
+            best, best_key = a, key
+    return best
+
+
+# Expected cards lost to a 7 before our next turn above which we spend instead of holding.
+_DISCARD_RISK_CARDS = 1.0
+
+
+def _expected_discard_loss(state, color, hand_n: int | None = None) -> float:
+    """Expected cards we lose to a 7 between ending our turn and acting again.
+
+    Exact over the next rolls (each opponent's, then ours): a 7 with more than 7 cards
+    costs half the hand; any other roll adds our production (robbed hex excluded).
+    """
+    from catanatron.models.enums import CITY, SETTLEMENT
+
+    hand_n = _hand_size(state, color) if hand_n is None else hand_n
+    gain = {s: 0 for s in range(2, 13)}
+    robber = state.board.robber_coordinate
+    for kind, mult in ((SETTLEMENT, 1), (CITY, 2)):
+        for n in state.buildings_by_color[color][kind]:
+            for t in state.board.map.adjacent_tiles.get(n, []):
+                if t.number and state.board.map.tiles.get(robber) is not t:
+                    gain[int(t.number)] += mult
+    dist = {hand_n: 1.0}
+    loss = 0.0
+    for _ in range(len(state.colors)):
+        nxt: dict[int, float] = {}
+        for h, p in dist.items():
+            for s in range(2, 13):
+                ps = p * (6 - abs(7 - s)) / 36
+                if s == 7:
+                    if h > 7:
+                        loss += ps * (h // 2)
+                        h2 = h - h // 2
+                    else:
+                        h2 = h
+                else:
+                    h2 = min(h + gain[s], 30)
+                nxt[h2] = nxt.get(h2, 0.0) + ps
+        dist = nxt
+    return loss
+
+
+def _discard_risky(state, color) -> bool:
+    return _hand_size(state, color) > 7 or _expected_discard_loss(state, color) >= _DISCARD_RISK_CARDS
+
+
+def _settle_shortfall(counts) -> int:
+    return sum(max(0, 1 - counts[_RES.index(r)]) for r in ("WOOD", "BRICK", "SHEEP", "WHEAT"))
+
+
+def _settle_spot_ready(state, color) -> bool:
+    """A legal settlement spot is already on our road network."""
+    return bool(state.board.buildable_node_ids(color))
+
+
+def _build_distance(state, color, counts) -> int:
+    """Cards missing for our nearest build: a city (if we own a settlement) or a
+    settlement (if a legal spot is on our network). 99 if neither is possible."""
+    from catanatron.models.enums import SETTLEMENT
+
+    best = 99
+    if state.buildings_by_color[color][SETTLEMENT]:
+        best = max(0, 3 - counts[_ORE_I]) + max(0, 2 - counts[_WHEAT_I])
+    if _settle_spot_ready(state, color):
+        best = min(best, _settle_shortfall(counts))
+    return best
+
+
+def _spend_down_trade(state, color, playable_actions):
+    """Cheapest port/bank trade that brings our nearest build closer (None if none)."""
+    hand = _hand_counts(state, color)
+    now = _build_distance(state, color, hand)
+    if now >= 99:
+        return None
+    best = None
+    for a in playable_actions:
+        if a.action_type != ActionType.MARITIME_TRADE:
+            continue
+        give, get = _maritime_vectors(a)
+        after = [hand[i] - give[i] + get[i] for i in range(5)]
+        if min(after) < 0 or _build_distance(state, color, after) >= now:
+            continue
+        key = (sum(give), tuple(-x for x in give))
+        if best is None or key < best[0]:
+            best = (key, a)
+    return best[1] if best else None
+
+
+def _spend_down_action(state, color, playable_actions):
+    """What to do instead of ending the turn when holding risks a discard.
+
+    Order: city > settlement > port trade toward the nearest build > dev card (unless
+    it breaks a build one card away) > road toward an expand spot > any road.
+    Same for every seat.
+    """
+    by_type = defaultdict(list)
+    for a in playable_actions:
+        by_type[a.action_type].append(a)
+    if by_type[ActionType.BUILD_CITY]:
+        return _best_city_action(state, color, by_type[ActionType.BUILD_CITY])
+    if by_type[ActionType.BUILD_SETTLEMENT]:
+        return _best_expand_settle(state, color, playable_actions) or by_type[
+            ActionType.BUILD_SETTLEMENT
+        ][0]
+    trade = _spend_down_trade(state, color, playable_actions)
+    if trade is not None:
+        return trade
+    if by_type[ActionType.BUY_DEVELOPMENT_CARD] and not _dev_breaks_near_build(state, color):
+        return by_type[ActionType.BUY_DEVELOPMENT_CARD][0]
+    roads = by_type[ActionType.BUILD_ROAD]
+    return _best_road_toward_expand(state, color, playable_actions) or (
+        roads[0] if roads else None
+    )
+
+
+def _dev_breaks_near_build(state, color) -> bool:
+    """Buying a dev now would spend the last cards of a build that is one card away.
+
+    Builds considered: a city (any settlement to upgrade) and a settlement (spot already
+    reachable). Generic: whichever is close gets priority over the dev.
+    """
+    from catanatron.models.enums import SETTLEMENT
+
+    hand = _hand_counts(state, color)
+    after = list(hand)
+    for i in (_ORE_I, _WHEAT_I, _SHEEP_I):
+        after[i] -= 1
+    if state.buildings_by_color[color][SETTLEMENT]:
+        now = _effective_city_shortfall(state, color, hand)
+        if now <= 1 and _effective_city_shortfall(state, color, after) > now:
+            return True
+    if _settle_spot_ready(state, color):
+        now = _settle_shortfall(hand)
+        if now <= 1 and _settle_shortfall(after) > now:
+            return True
+    return False
 
 
 def _hand_size(state, color) -> int:
@@ -707,8 +970,16 @@ class V89HumanTradePlayer(V89Player):
     suppressed_offers = 0
     friendly_accepts = 0
     friendly_confirms = 0
+    robber_highest_vp = 0
+    city_fuel_rejects = 0
+    spend_downs: dict = defaultdict(int)
 
     def decide(self, game, playable_actions):
+        rob = _rob_highest_vp_action(game.state, self.color, playable_actions)
+        if rob is not None:
+            V89HumanTradePlayer.robber_highest_vp += 1
+            return rob
+
         embargo = self._embargo_reply(game, playable_actions)
         if embargo is not None:
             V89HumanTradePlayer.embargo_rejects += 1
@@ -728,7 +999,21 @@ class V89HumanTradePlayer(V89Player):
         action = self._rewrite_bank_to_port(game, playable_actions, action)
         action = self._suppress_offer(game, playable_actions, action)
         action = self._embargo_filter_decision(game, playable_actions, action)
-        return action
+        return self._spend_down_if_risky(game, playable_actions, action)
+
+    def _spend_down_if_risky(self, game, playable_actions, action):
+        """Ending the turn with a likely discard (expected loss >= 1 card): spend instead."""
+        if action.action_type != ActionType.END_TURN:
+            return action
+        if game.state.current_prompt != ActionPrompt.PLAY_TURN:
+            return action
+        if not _discard_risky(game.state, self.color):
+            return action
+        pick = _spend_down_action(game.state, self.color, playable_actions)
+        if pick is None:
+            return action
+        V89HumanTradePlayer.spend_downs[pick.action_type.name] += 1
+        return pick
 
     def _stop_offers_after_completes(self, game) -> None:
         spent = getattr(game.state, "spent_offers", ()) or ()
@@ -767,17 +1052,11 @@ class V89HumanTradePlayer(V89Player):
             if not one_short_hit and not _helpful_accept(game.state, self.color):
                 return None
 
-            # While saving for a city upgrade, don't accept deals that take our ore/wheat
-            # unless they also give city fuel we still need (one-short hit counts).
-            if _protecting_city_fuel(game.state, self.color):
-                loses_fuel = (hand[_ORE_I] < 3 and int(we_give[_ORE_I]) > 0) or (
-                    hand[_WHEAT_I] < 2 and int(we_give[_WHEAT_I]) > 0
-                )
-                gains_fuel = (hand[_ORE_I] < 3 and int(we_get[_ORE_I]) > 0) or (
-                    hand[_WHEAT_I] < 2 and int(we_get[_WHEAT_I]) > 0
-                )
-                if loses_fuel and not gains_fuel and not one_short_hit:
-                    return None
+            # While saving for a city, never accept a deal that leaves us further from it.
+            if _protecting_city_fuel(game.state, self.color) and _trade_raises_city_shortfall(
+                game.state, self.color, we_give, we_get
+            ):
+                return None
             V89HumanTradePlayer.friendly_accepts += 1
             return next(
                 a for a in playable_actions if a.action_type == ActionType.ACCEPT_TRADE
@@ -805,6 +1084,14 @@ class V89HumanTradePlayer(V89Player):
 
     def _embargo_filter_decision(self, game, playable_actions, action):
         if action.action_type == ActionType.ACCEPT_TRADE:
+            trade = game.state.current_trade
+            if _protecting_city_fuel(game.state, self.color) and _trade_raises_city_shortfall(
+                game.state, self.color, trade[5:10], trade[0:5]
+            ):
+                V89HumanTradePlayer.city_fuel_rejects += 1
+                return next(
+                    a for a in playable_actions if a.action_type == ActionType.REJECT_TRADE
+                )
             if _is_embargoed(game.state, _offeror_color(game.state)):
                 V89HumanTradePlayer.embargo_rejects += 1
                 return next(
@@ -1046,10 +1333,14 @@ class V89PortBuildPlayer(V89HumanTradePlayer):
       resource** when one is missing; hold once that tip is on the network.
     - If a city is already affordable, take it immediately (even during expand-first).
     - **Port-city engine** (all five resources + ore/wheat + 2:1 port): until 1st city
-      hold roads, hunt city, force shortfall ports at hand ≥4; no DEV unless already
-      affordable in-hand at hand ≤7; one-card-short chase wheat/ore; overweight dumps
-      never spend needed ore/wheat. Until 2nd city prefer city/devs over sprawl.
-    - Roads: steer toward stronger expand targets when not in engine/hold.
+      hold roads, hunt city, force shortfall ports at hand ≥4; one-card-short chase
+      wheat/ore. While saving for a city no trade may raise the effective shortfall
+      (spare ore/wheat counted at our own best port rate).
+    - Ore/wheat seats: no DEV before the 1st city unless hand > 7; after it, settle >
+      dev > road/end (keep ore/wheat when one card from the next city). Over 7 at end
+      of turn: spend instead of discarding.
+    - City target: settlement whose pips are scarcest for the plan (`_city_node_value`).
+    - Roads: steer toward stronger expand targets when not holding / hunting.
 
     Non-Orange seats use ``V89HumanTradePlayer`` (see ``simulate.new_game``).
     """
@@ -1057,6 +1348,9 @@ class V89PortBuildPlayer(V89HumanTradePlayer):
     LABEL = "v89w-port-build"
     city_overrides = 0
     city_fuel_guards = 0
+    dev_holds = 0
+    dev_buys = 0
+    overweight_sinks = 0
     early_expand_roads = 0
     early_expand_settles = 0
     # Back-compat aliases for older audits.
@@ -1064,6 +1358,11 @@ class V89PortBuildPlayer(V89HumanTradePlayer):
     missing_resource_expands = 0
 
     def decide(self, game, playable_actions):
+        rob = _rob_highest_vp_action(game.state, self.color, playable_actions)
+        if rob is not None:
+            V89HumanTradePlayer.robber_highest_vp += 1
+            return rob
+
         embargo = self._embargo_reply(game, playable_actions)
         if embargo is not None:
             V89HumanTradePlayer.embargo_rejects += 1
@@ -1073,7 +1372,7 @@ class V89PortBuildPlayer(V89HumanTradePlayer):
         cities = [a for a in playable_actions if a.action_type == ActionType.BUILD_CITY]
         if cities:
             V89PortBuildPlayer.city_overrides += 1
-            return cities[0]
+            return _best_city_action(game.state, self.color, cities)
 
         # Race the first midgame expand (port / missing resource / high dots) before saving.
         if _in_expand_first(game.state, self.color):
@@ -1119,7 +1418,7 @@ class V89PortBuildPlayer(V89HumanTradePlayer):
         action = self._rewrite_bank_to_port(game, playable_actions, action)
         action = self._suppress_offer(game, playable_actions, action)
         action = self._guard_city_fuel(game, playable_actions, action)
-        action = self._prefer_city_over_sprawl(playable_actions, action)
+        action = self._prefer_city_over_sprawl(game, playable_actions, action)
         # Still one-short after the net: don't END — chase the last city card.
         if action.action_type == ActionType.END_TURN:
             chase = self._chase_city_one_short(game, playable_actions)
@@ -1165,12 +1464,8 @@ class V89PortBuildPlayer(V89HumanTradePlayer):
                 )
                 if end is not None:
                     action = end
-        # No expand-road steering while holding, hunting first city, or engine→2nd city.
-        suppress_steer = (
-            hold_roads
-            or _hunting_first_city(game.state, self.color)
-            or _engine_until_second_city(game.state, self.color)
-        )
+        # No expand-road steering while holding roads or hunting the first city.
+        suppress_steer = hold_roads or _hunting_first_city(game.state, self.color)
         if not suppress_steer:
             steered = _prefer_road_toward_expand(
                 game.state, self.color, playable_actions, action
@@ -1179,20 +1474,55 @@ class V89PortBuildPlayer(V89HumanTradePlayer):
                 V89PortBuildPlayer.early_expand_roads += 1
                 V89PortBuildPlayer.missing_resource_roads += 1
                 action = steered
+        action = self._dev_and_overweight_policy(game, playable_actions, action)
         action = self._embargo_filter_decision(game, playable_actions, action)
+        return self._spend_down_if_risky(game, playable_actions, action)
+
+    def _dev_and_overweight_policy(self, game, playable_actions, action):
+        """Dev timing and over-7 spending for seats that produce ore + wheat.
+
+        - Before the first city: no dev card unless holding is risky (a dev beats a discard).
+        - After the first city: city > settlement > dev, but never spend the last cards of a
+          city or settlement that is one card away.
+        - Ending the turn when a discard is likely (``_discard_risky``): spend instead.
+        """
+        from catanatron.models.enums import CITY
+
+        state = game.state
+        if state.current_prompt != ActionPrompt.PLAY_TURN:
+            return action
+        if not _has_ore_wheat_production(state, self.color):
+            return action
+        has_city = bool(state.buildings_by_color[self.color][CITY])
+        over = _discard_risky(state, self.color)
+        dev = next(
+            (a for a in playable_actions if a.action_type == ActionType.BUY_DEVELOPMENT_CARD),
+            None,
+        )
+        settles = [a for a in playable_actions if a.action_type == ActionType.BUILD_SETTLEMENT]
+        end = next((a for a in playable_actions if a.action_type == ActionType.END_TURN), None)
+
+        if action.action_type == ActionType.BUY_DEVELOPMENT_CARD and not has_city and not over:
+            V89PortBuildPlayer.dev_holds += 1
+            return end or action
+
+        if has_city and action.action_type in (ActionType.END_TURN, ActionType.BUILD_ROAD):
+            if settles:
+                return _best_expand_settle(state, self.color, playable_actions) or settles[0]
+            if dev is not None and not _dev_breaks_near_build(state, self.color):
+                V89PortBuildPlayer.dev_buys += 1
+                return dev
         return action
 
-    def _prefer_city_over_sprawl(self, playable_actions, action):
-        """When a city is affordable, take it instead of sprawl / casual trades."""
-        if action.action_type == ActionType.BUILD_CITY:
-            return action
-        if action.action_type not in _YIELD_TO_CITY:
-            return action
+    def _prefer_city_over_sprawl(self, game, playable_actions, action):
+        """When a city is affordable, take the best one instead of sprawl / casual trades."""
         cities = [a for a in playable_actions if a.action_type == ActionType.BUILD_CITY]
         if not cities:
             return action
+        if action.action_type != ActionType.BUILD_CITY and action.action_type not in _YIELD_TO_CITY:
+            return action
         V89PortBuildPlayer.city_overrides += 1
-        return cities[0]
+        return _best_city_action(game.state, self.color, cities)
 
     def _chase_city_one_short(self, game, playable_actions):
         """If one ore/wheat short of a city, take junk→that card (don't end turn)."""
@@ -1271,7 +1601,6 @@ class V89PortBuildPlayer(V89HumanTradePlayer):
         if not _protecting_city_fuel(game.state, self.color):
             return action
         hand_over = _hand_size(game.state, self.color) > 7
-        hand_n = _hand_size(game.state, self.color)
         hunting = _hunting_first_city(game.state, self.color)
         close = _close_to_city_hand(game.state, self.color)
         engine = _port_city_engine(game.state, self.color)
@@ -1329,50 +1658,14 @@ class V89PortBuildPlayer(V89HumanTradePlayer):
                 )
                 return end if end is not None else action
 
-        if action.action_type == ActionType.BUY_DEVELOPMENT_CARD:
-            # Engine until 1st city: only spend an already-complete DEV set at hand ≤7
-            # when not near a city (master's early DEVs were with the city plan, not
-            # instead of it). Never trade into a DEV here.
-            if until_first:
-                short = _city_card_shortfall(game.state, self.color)
-                if (
-                    hand_n <= 7
-                    and short > 2
-                    and _can_buy_dev_from_hand(game.state, self.color)
-                ):
-                    return action
-                V89PortBuildPlayer.city_fuel_guards += 1
-                end = next(
-                    (
-                        a
-                        for a in playable_actions
-                        if a.action_type == ActionType.END_TURN
-                    ),
-                    None,
-                )
-                return end if end is not None else action
-            if close:
-                V89PortBuildPlayer.city_fuel_guards += 1
-                end = next(
-                    (
-                        a
-                        for a in playable_actions
-                        if a.action_type == ActionType.END_TURN
-                    ),
-                    None,
-                )
-                return end if end is not None else action
-
         if action.action_type == ActionType.OFFER_TRADE and _offer_gives_needed_city_fuel(
             action, game.state, self.color
         ):
-            # Allow offers that ask for the missing city fuel; block fuel giveaways.
-            if not _offer_asks_city_fuel(action, game.state, self.color):
-                V89PortBuildPlayer.city_fuel_guards += 1
-                kept = [
-                    a for a in playable_actions if a.action_type != ActionType.OFFER_TRADE
-                ]
-                return (kept or list(playable_actions))[0]
+            V89PortBuildPlayer.city_fuel_guards += 1
+            kept = [
+                a for a in playable_actions if a.action_type != ActionType.OFFER_TRADE
+            ]
+            return (kept or list(playable_actions))[0]
 
         if action.action_type == ActionType.MARITIME_TRADE and _maritime_spends_needed_city_fuel(
             action, game.state, self.color
