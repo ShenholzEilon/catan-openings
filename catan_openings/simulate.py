@@ -303,12 +303,26 @@ def _play_out(g: Game, color: Color, setup_nodes: set[int]) -> int | None:
     return expansion
 
 
+def _preplaced_road_at(game: Game, color: Color, node: int) -> tuple[int, int] | None:
+    """If ``node`` already has ``color``'s road (forced human line), return that edge."""
+    try:
+        node_i = int(node)
+    except (TypeError, ValueError):
+        return None
+    for edge, owner in game.state.board.roads.items():
+        if owner == color and node_i in edge:
+            return tuple(sorted(edge))
+    return None
+
+
 def _play_chunk(args):
     key, game, color, seeds = args
     wins = 0
     vp_total = 0
     per_seed = {}
     details = {}
+    # Forced settle+road games already have the opening road before setup finishes.
+    pre_road = _preplaced_road_at(game, color, key) if isinstance(key, int) else None
     for seed in seeds:
         g = game.copy()
         rng = random.Random(seed)
@@ -317,6 +331,8 @@ def _play_chunk(args):
         deck = g.state.development_listdeck
         g.state.development_listdeck = rng.sample(deck, len(deck))
         setup, road = _finish_setup(g, color, seed)
+        if road is None:
+            road = pre_road
         expansion = _play_out(g, color, set(setup.get(color.value, ())))
         winner = g.winning_color()
         pkey = player_key(g.state, color)

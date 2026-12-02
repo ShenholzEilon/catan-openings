@@ -404,7 +404,9 @@ def recommend_pick(
     ]
     best_node = order[0]
 
-    # Road: no bake-off — pick the opening road that won the most in these settlement sims.
+    # Road: forced human road wins; else the opening road that won most in these sims.
+    # Forced roads are already on settle_games[node], so GameDetail.road is often None —
+    # never fall back to sorted(decide().value) when value is None / not a road.
     status("choosing the road (most wins in settlement sims)")
     after_settle = settle_games[best_node]
     color_name = color.value
@@ -416,7 +418,16 @@ def recommend_pick(
         games_by_road[det.road] += 1
         if det.winner == color_name:
             win_by_road[det.road] += 1
-    if win_by_road:
+
+    def _road_already_on_board(g: Game, node: int) -> tuple[int, int] | None:
+        for edge, owner in g.state.board.roads.items():
+            if owner == color and node in edge:
+                return tuple(sorted(edge))
+        return None
+
+    if best_node in roads_by_node:
+        road = tuple(sorted(int(x) for x in roads_by_node[best_node]))
+    elif win_by_road:
         road = max(
             win_by_road,
             key=lambda r: (
@@ -429,22 +440,31 @@ def recommend_pick(
     elif games_by_road:
         road = games_by_road.most_common(1)[0][0]
     else:
-        road = tuple(
-            sorted(
-                after_settle.state.current_player()
-                .decide(after_settle, after_settle.playable_actions)
-                .value
-            )
-        )
+        road = _road_already_on_board(after_settle, best_node)
+        if road is None:
+            legal = [
+                a
+                for a in after_settle.playable_actions
+                if a.action_type == ActionType.BUILD_ROAD and a.value is not None
+            ]
+            if not legal:
+                raise ValueError(f"no road to choose after settling {best_node}")
+            chosen = after_settle.state.current_player().decide(after_settle, legal)
+            if chosen.action_type == ActionType.BUILD_ROAD and chosen.value is not None:
+                road = tuple(sorted(chosen.value))
+            else:
+                road = tuple(sorted(legal[0].value))
     bot_road = road
     road_game = after_settle.copy()
-    road_game.execute(
-        next(
-            a
-            for a in road_game.playable_actions
-            if a.action_type == ActionType.BUILD_ROAD and tuple(sorted(a.value)) == road
+    if _road_already_on_board(road_game, best_node) != road:
+        road_game.execute(
+            next(
+                a
+                for a in road_game.playable_actions
+                if a.action_type == ActionType.BUILD_ROAD
+                and tuple(sorted(a.value)) == road
+            )
         )
-    )
     outlook = finish_setup(road_game, color)
     road_stats = {
         r: PlayoutStats(wins=win_by_road[r], games=games_by_road[r])
