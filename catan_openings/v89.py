@@ -574,11 +574,39 @@ def _roads_to_open_spot(state, color, max_roads: int = 3) -> int | None:
     return None
 
 
-def _city_plan(state, color) -> bool:
-    """Choose cities over expansion when a city is the faster next VP.
+def _best_road_producer(state, color, prod=None) -> bool:
+    """Our wood+brick production is at least every opponent's (a realistic road race)."""
+    prod = _production_per_round(state, color) if prod is None else prod
+    ours = prod[_WOOD_I] + prod[_BRICK_I]
+    for c in state.colors:
+        if c == color:
+            continue
+        p = _production_per_round(state, c)
+        if p[_WOOD_I] + p[_BRICK_I] > ours:
+            return False
+    return True
 
-    Generic: compares expected rounds to afford a city vs a settlement plus the roads
-    to the nearest legal spot, from this seat's production, hand and trade rates.
+
+def _longest_road_gap(state, color) -> int | None:
+    """Roads still needed to take Longest Road (None if we hold it)."""
+    from catanatron.state_functions import player_key
+
+    ps = state.player_state
+    k = player_key(state, color)
+    if ps[f"{k}_HAS_ROAD"]:
+        return None
+    best_opp = max(
+        ps[f"{player_key(state, c)}_LONGEST_ROAD_LENGTH"] for c in state.colors if c != color
+    )
+    return max(5, best_opp + 1) - ps[f"{k}_LONGEST_ROAD_LENGTH"]
+
+
+def _city_plan(state, color) -> bool:
+    """Choose cities over expansion when a city gives more VP per round.
+
+    Generic: expected rounds to afford a city (1 VP) vs a settlement plus the roads to
+    the nearest legal spot, from this seat's production, hand and trade rates. Those
+    roads also count toward Longest Road (2 VP) when it is within reach (gap <= 4).
     """
     from catanatron.models.enums import CITY, SETTLEMENT
 
@@ -598,7 +626,13 @@ def _city_plan(state, color) -> bool:
         settle[i] = 1
     settle[_WOOD_I] += roads
     settle[_BRICK_I] += roads
-    return t_city <= _rounds_to_afford(state, color, settle, prod, hand)
+    t_settle = _rounds_to_afford(state, color, settle, prod, hand)
+    vp_settle = 1.0
+    gap = _longest_road_gap(state, color)
+    if roads and gap is not None and 0 < gap <= 4 and _best_road_producer(state, color, prod):
+        vp_settle += 2.0 * min(1.0, roads / gap)
+    # +0.25 round: an affordable build still takes this turn.
+    return 1.0 / (t_city + 0.25) >= vp_settle / (t_settle + 0.25)
 
 
 def _hunting_first_city(state, color) -> bool:
@@ -1484,9 +1518,9 @@ class V89PortBuildPlayer(V89HumanTradePlayer):
             V89HumanTradePlayer.embargo_rejects += 1
             return embargo
 
-        # Affordable city always wins — even in expand-first.
+        # Affordable city wins, unless we are expanding and a settlement is buildable now.
         cities = [a for a in playable_actions if a.action_type == ActionType.BUILD_CITY]
-        if cities:
+        if cities and not self._expanding_now(game, playable_actions):
             V89PortBuildPlayer.city_overrides += 1
             return _best_city_action(game.state, self.color, cities)
 
@@ -1636,12 +1670,27 @@ class V89PortBuildPlayer(V89HumanTradePlayer):
                 return dev
         return action
 
+    def _expanding_now(self, game, playable_actions) -> bool:
+        """Expand plan and a settlement, or a road toward a legal spot, is buildable now."""
+        if _city_plan(game.state, self.color):
+            return False
+        if any(a.action_type == ActionType.BUILD_SETTLEMENT for a in playable_actions):
+            return True
+        return _best_road_toward_expand(game.state, self.color, playable_actions) is not None
+
     def _prefer_city_over_sprawl(self, game, playable_actions, action):
-        """When a city is affordable, take the best one instead of sprawl / casual trades."""
+        """When a city is affordable, take the best one instead of sprawl / casual trades.
+
+        Under the expand plan a settlement or road the net chose is kept.
+        """
         cities = [a for a in playable_actions if a.action_type == ActionType.BUILD_CITY]
         if not cities:
             return action
         if action.action_type != ActionType.BUILD_CITY and action.action_type not in _YIELD_TO_CITY:
+            return action
+        if action.action_type in (ActionType.BUILD_SETTLEMENT, ActionType.BUILD_ROAD) and not _city_plan(
+            game.state, self.color
+        ):
             return action
         V89PortBuildPlayer.city_overrides += 1
         return _best_city_action(game.state, self.color, cities)
