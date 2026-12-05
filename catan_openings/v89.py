@@ -737,27 +737,35 @@ def _offer_gives_needed_city_fuel(action, state, color) -> bool:
     )
 
 
+# What each plan spends, per resource (city plan: cities + devs; expand plan: settlements).
+_CITY_PLAN_DEMAND = {"ORE": 4, "WHEAT": 4, "SHEEP": 2, "WOOD": 1, "BRICK": 1}
+_EXPAND_PLAN_DEMAND = {"WOOD": 1, "BRICK": 1, "SHEEP": 1, "WHEAT": 1, "ORE": 0.25}
+
+
 def _city_node_value(state, color, node: int) -> float:
     """How much upgrading ``node`` helps: its pips, weighted toward resources we are short on.
 
-    Weight per resource = what a city + dev + settlement plan spends of it
-    (ore 4, wheat 4, sheep 2, wood 1, brick 1) divided by our current pips of it + 1.
-    Generic: favors doubling scarce plan resources over ones we already flood in.
+    Weight per resource = what the current plan spends of it (``_city_plan``) divided by
+    our current pips of it + 1. A resource we can trade 2:1 is worth at least half of
+    our scarcest need, since its surplus becomes any card.
     """
     from catanatron.models.enums import CITY, SETTLEMENT
 
-    demand = {"ORE": 4, "WHEAT": 4, "SHEEP": 2, "WOOD": 1, "BRICK": 1}
+    demand = _CITY_PLAN_DEMAND if _city_plan(state, color) else _EXPAND_PLAN_DEMAND
     supply = {r: 0 for r in _RES}
     for kind, mult in ((SETTLEMENT, 1), (CITY, 2)):
         for n in state.buildings_by_color[color][kind]:
             for t in state.board.map.adjacent_tiles.get(n, []):
                 if t.resource is not None and t.number:
                     supply[str(t.resource)] += mult * (6 - abs(7 - int(t.number)))
+    need = {r: demand[r] / (supply[r] + 1) for r in _RES}
+    scarcest = max(need.values())
     value = 0.0
     for t in state.board.map.adjacent_tiles.get(node, []):
         if t.resource is not None and t.number:
             r = str(t.resource)
-            value += (6 - abs(7 - int(t.number))) * demand[r] / (supply[r] + 1)
+            per_pip = max(need[r], scarcest / _best_trade_rate(state, color, r))
+            value += (6 - abs(7 - int(t.number))) * per_pip
     return value
 
 
