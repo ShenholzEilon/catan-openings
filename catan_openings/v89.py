@@ -334,31 +334,51 @@ def _best_expand_settle(state, color, playable_actions):
 
 
 def _road_expand_score(state, color, edge) -> int:
-    """How well a road steps onto a strong *nearby* expand vertex.
+    """How well a road leads toward a strong *legal* settlement spot.
 
-    Only the far endpoint counts. While resources are missing, dots-only tips score 0.
+    Only empty spots that satisfy the distance rule count: the far endpoint itself,
+    or one more open road beyond it (scored one point lower). While resources are
+    missing, dots-only spots score 0.
     """
+    from catanatron.models.board import STATIC_GRAPH
     from catanatron.models.enums import CITY, SETTLEMENT
 
-    owned = set(state.buildings_by_color[color][SETTLEMENT]) | set(
-        state.buildings_by_color[color][CITY]
-    )
+    board = state.board
+    network = _road_network_nodes(state, color) | set(
+        state.buildings_by_color[color][SETTLEMENT]
+    ) | set(state.buildings_by_color[color][CITY])
+    buildable = set(board.board_buildable_ids)
+    land = set(board.map.land_nodes)
     missing = _missing_resources(state, color)
 
-    def _score_node(node: int) -> int:
+    def _spot(node: int) -> int:
+        if node not in buildable:
+            return 0
         miss, port, dots = _expand_node_score(state, color, node)
         if missing and miss < 1:
             return 0
         return miss * 100 + port * 20 + dots
 
+    def _via(node: int, came_from: int) -> int:
+        best = _spot(node)
+        if board.get_node_color(node) not in (None, color):
+            return best
+        for nb in STATIC_GRAPH.neighbors(node):
+            if nb == came_from or nb not in land:
+                continue
+            if board.get_edge_color((node, nb)) not in (None, color):
+                continue
+            s = _spot(nb)
+            if s > 0:
+                best = max(best, s - 1)
+        return best
+
     a, b = int(edge[0]), int(edge[1])
-    if a in owned and b not in owned:
-        far = b
-    elif b in owned and a not in owned:
-        far = a
-    else:
-        return max(_score_node(n) for n in (a, b))
-    return _score_node(far)
+    if a in network and b not in network:
+        return _via(b, a)
+    if b in network and a not in network:
+        return _via(a, b)
+    return max(_spot(a), _spot(b))
 
 
 def _best_road_toward_expand(state, color, playable_actions):
