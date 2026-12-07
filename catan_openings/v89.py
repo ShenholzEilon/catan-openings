@@ -250,23 +250,43 @@ def _node_has_port(state, node: int) -> bool:
     return False
 
 
-def _expand_node_score(state, color, node: int) -> tuple[int, int, int]:
-    """Rank an expansion vertex: missing resource, then port, then dots.
+# A resource we roll at most this many pips of is scarce; a node adding this many fixes it.
+_SCARCE_PIPS = 3
 
-    Generic early-race priority — not board-specific. If nothing is missing, ports
-    and high-dot nodes lead instead.
+
+def _node_pips_by_resource(state, node: int) -> list[int]:
+    pips = [0] * 5
+    for t in state.board.map.adjacent_tiles.get(node, []):
+        if t.resource is not None and t.number:
+            pips[_RES.index(str(t.resource))] += 6 - abs(7 - int(t.number))
+    return pips
+
+
+def _fixes_scarce(state, color, node: int) -> int:
+    """1 if the node adds >= _SCARCE_PIPS of a resource we roll at most _SCARCE_PIPS of."""
+    from catanatron.models.enums import CITY, SETTLEMENT
+
+    ours = [0] * 5
+    for kind, mult in ((SETTLEMENT, 1), (CITY, 2)):
+        for n in state.buildings_by_color[color][kind]:
+            for i, p in enumerate(_node_pips_by_resource(state, n)):
+                ours[i] += mult * p
+    adds = _node_pips_by_resource(state, node)
+    return int(any(ours[i] <= _SCARCE_PIPS and adds[i] >= _SCARCE_PIPS for i in range(5)))
+
+
+def _expand_node_score(state, color, node: int) -> tuple[int, int, int, int]:
+    """Rank an expansion vertex: missing resource, scarce resource, port, then dots.
+
+    Generic early-race priority — not board-specific.
     """
     missing = _missing_resources(state, color)
     return (
         len(_node_resource_names(state, node) & missing),
+        _fixes_scarce(state, color, node),
         1 if _node_has_port(state, node) else 0,
         _node_dots_quick(state, node),
     )
-
-
-def _expand_node_scalar(state, color, node: int) -> int:
-    miss, port, dots = _expand_node_score(state, color, node)
-    return miss * 100 + port * 20 + dots
 
 
 def _num_buildings(state, color) -> int:
@@ -291,28 +311,46 @@ def _road_network_nodes(state, color) -> set[int]:
     return nodes
 
 
-def _pending_missing_expand_tips(state, color) -> list[int]:
-    """Buildable empty nodes already on our roads that complete a missing resource.
+def _expand_target_qualifies(state, color, node: int) -> bool:
+    """A first-expansion target: a missing resource, else a port, a scarce resource, or a strong node.
 
-    Generic "don't road past the first missing-resource tip": once the network
-    touches such a spot, hold for that settle instead of extending further.
+    While any resource is missing, only nodes that add one qualify. Otherwise a node
+    qualifies if it has a port, adds >= _SCARCE_PIPS of a resource we roll at most
+    _SCARCE_PIPS of, or is as strong (pips) as our weakest building.
     """
+    from catanatron.models.enums import CITY, SETTLEMENT
+
     missing = _missing_resources(state, color)
-    if not missing:
-        return []
+    if missing:
+        return bool(_node_resource_names(state, node) & missing)
+    if _node_has_port(state, node):
+        return True
+    owned = list(state.buildings_by_color[color][SETTLEMENT]) + list(
+        state.buildings_by_color[color][CITY]
+    )
+    if not owned:
+        return False
+    if _fixes_scarce(state, color, node):
+        return True
+    return _node_dots_quick(state, node) >= min(_node_dots_quick(state, n) for n in owned)
+
+
+def _pending_expand_tips(state, color) -> list[int]:
+    """Buildable empty nodes already on our roads that qualify as an expansion target.
+
+    Generic "don't road past the first good tip": once the network touches such a
+    spot, hold for that settle instead of extending further or spending its cards.
+    """
     buildable = state.board.board_buildable_ids
-    tips = []
-    for node in _road_network_nodes(state, color):
-        if node not in buildable:
-            continue
-        if not (_node_resource_names(state, node) & missing):
-            continue
-        tips.append(int(node))
-    return sorted(tips)
+    return sorted(
+        int(node)
+        for node in _road_network_nodes(state, color)
+        if node in buildable and _expand_target_qualifies(state, color, node)
+    )
 
 
 def _best_expand_settle(state, color, playable_actions):
-    """Best legal settlement for early expand (missing > port > dots).
+    """Best legal settlement for early expand (missing > scarce > port > dots).
 
     While any resource is still missing, only settles that add a missing resource
     qualify — never a same-palette higher-dot node.
@@ -323,14 +361,14 @@ def _best_expand_settle(state, color, playable_actions):
         if a.action_type != ActionType.BUILD_SETTLEMENT:
             continue
         node = int(a.value)
-        miss, port, dots = _expand_node_score(state, color, node)
-        if missing and miss < 1:
+        score = _expand_node_score(state, color, node)
+        if missing and score[0] < 1:
             continue
-        scored.append((miss, port, dots, node, a))
+        scored.append((score, node, a))
     if not scored:
         return None
-    scored.sort(key=lambda t: (-t[0], -t[1], -t[2], t[3]))
-    return scored[0][4]
+    scored.sort(key=lambda t: (tuple(-x for x in t[0]), t[1]))
+    return scored[0][2]
 
 
 def _road_expand_score(state, color, edge) -> int:
@@ -354,10 +392,10 @@ def _road_expand_score(state, color, edge) -> int:
     def _spot(node: int) -> int:
         if node not in buildable:
             return 0
-        miss, port, dots = _expand_node_score(state, color, node)
+        miss, scarce, port, dots = _expand_node_score(state, color, node)
         if missing and miss < 1:
             return 0
-        return miss * 100 + port * 20 + dots
+        return miss * 100 + scarce * 40 + port * 20 + dots
 
     def _via(node: int, came_from: int) -> int:
         best = _spot(node)
@@ -387,7 +425,7 @@ def _best_road_toward_expand(state, color, playable_actions):
     If a missing-resource tip is already on our network, return None so we hold
     for that settle instead of sprawling past it.
     """
-    if _pending_missing_expand_tips(state, color):
+    if _pending_expand_tips(state, color):
         return None
     roads = [a for a in playable_actions if a.action_type == ActionType.BUILD_ROAD]
     if not roads:
@@ -543,12 +581,16 @@ def _rounds_to_afford(state, color, recipe, prod=None, hand=None) -> float:
     return float("inf")
 
 
-def _roads_to_open_spot(state, color, max_roads: int = 3) -> int | None:
-    """Fewest new roads to reach a legal settlement spot (None if none within reach)."""
+def _roads_to_open_spot(state, color, max_roads: int = 3, qualifies=None) -> int | None:
+    """Fewest new roads to reach a legal settlement spot (None if none within reach).
+
+    ``qualifies(node)`` optionally restricts which spots count.
+    """
     from catanatron.models.board import STATIC_GRAPH
 
     board = state.board
-    if board.buildable_node_ids(color):
+    ok = qualifies or (lambda _n: True)
+    if any(ok(n) for n in board.buildable_node_ids(color)):
         return 0
     land = set(board.map.land_nodes)
     buildable = set(board.board_buildable_ids)
@@ -565,13 +607,26 @@ def _roads_to_open_spot(state, color, max_roads: int = 3) -> int | None:
                     continue
                 if board.get_edge_color((a, b)) not in (None, color):
                     continue
-                if b in buildable:
+                if b in buildable and ok(b):
                     return d
                 if board.get_node_color(b) in (None, color):
                     nxt.add(b)
         seen |= nxt
         frontier = nxt
     return None
+
+
+_EARLY_EXPAND_MAX_ROADS = 2
+
+
+def _early_expand_target_roads(state, color) -> int | None:
+    """Roads to the nearest qualifying first-expansion spot (None once expanded or out of reach)."""
+    if not _in_expand_first(state, color):
+        return None
+    return _roads_to_open_spot(
+        state, color, _EARLY_EXPAND_MAX_ROADS,
+        qualifies=lambda n: _expand_target_qualifies(state, color, n),
+    )
 
 
 def _best_road_producer(state, color, prod=None) -> bool:
@@ -607,11 +662,16 @@ def _city_plan(state, color) -> bool:
     Generic: expected rounds to afford a city (1 VP) vs a settlement plus the roads to
     the nearest legal spot, from this seat's production, hand and trade rates. Those
     roads also count toward Longest Road (2 VP) when it is within reach (gap <= 4).
+
+    Before the first expansion, a qualifying target (missing resource, port, or a
+    node as strong as our weakest) within two roads always means expand.
     """
     from catanatron.models.enums import CITY, SETTLEMENT
 
     bc = state.buildings_by_color[color]
     if not bc[SETTLEMENT] or len(bc[CITY]) >= 4:
+        return False
+    if _early_expand_target_roads(state, color) is not None:
         return False
     prod = _production_per_round(state, color)
     hand = _hand_counts(state, color)
@@ -1605,7 +1665,7 @@ class V89PortBuildPlayer(V89HumanTradePlayer):
         hold_roads = (
             (
                 _in_expand_first(game.state, self.color)
-                and bool(_pending_missing_expand_tips(game.state, self.color))
+                and bool(_pending_expand_tips(game.state, self.color))
             )
             or _engine_until_first_city(game.state, self.color)
         )
@@ -1639,6 +1699,8 @@ class V89PortBuildPlayer(V89HumanTradePlayer):
     def _dev_and_overweight_policy(self, game, playable_actions, action):
         """Dev timing for seats that produce ore + wheat, under the city plan only.
 
+        - Before the first expansion, with a qualifying spot within two roads: no dev card
+          unless holding is risky (the settlement needs the sheep and wheat).
         - City plan, before the first city: no dev card unless holding is risky.
         - After the first city: settlement first; under the city plan a dev beats a road
           or ending the turn, but never spends the last cards of a build one card away.
@@ -1649,6 +1711,15 @@ class V89PortBuildPlayer(V89HumanTradePlayer):
         state = game.state
         if state.current_prompt != ActionPrompt.PLAY_TURN:
             return action
+        if (
+            action.action_type == ActionType.BUY_DEVELOPMENT_CARD
+            and _early_expand_target_roads(state, self.color) is not None
+            and not _discard_risky(state, self.color)
+        ):
+            V89PortBuildPlayer.dev_holds += 1
+            toward = _best_road_toward_expand(state, self.color, playable_actions)
+            end = next((a for a in playable_actions if a.action_type == ActionType.END_TURN), None)
+            return toward or end or action
         if not _has_ore_wheat_production(state, self.color):
             return action
         has_city = bool(state.buildings_by_color[self.color][CITY])
@@ -1679,10 +1750,12 @@ class V89PortBuildPlayer(V89HumanTradePlayer):
         return action
 
     def _expanding_now(self, game, playable_actions) -> bool:
-        """Expand plan and a settlement, or a road toward a legal spot, is buildable now."""
+        """Expand plan and a settlement, a road toward a legal spot, or a ready first-expansion tip."""
         if _city_plan(game.state, self.color):
             return False
         if any(a.action_type == ActionType.BUILD_SETTLEMENT for a in playable_actions):
+            return True
+        if _in_expand_first(game.state, self.color) and _pending_expand_tips(game.state, self.color):
             return True
         return _best_road_toward_expand(game.state, self.color, playable_actions) is not None
 
