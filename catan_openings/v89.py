@@ -789,13 +789,13 @@ def _in_road_race(state, color) -> bool:
     return gap is not None and 0 < gap <= 4 and _best_road_producer(state, color)
 
 
-_PLAN_DEMAND_CACHE: dict = {}
-
-
 def _plan_demand(state, color) -> dict:
     """Per-resource demand of our plan. Before the first expansion we judge spots as expansions."""
-    key = (id(state), len(state.action_records), state.num_turns, len(state.board.roads), color)
-    hit = _PLAN_DEMAND_CACHE.get(key)
+    # Cached on the state itself: an id()-keyed module cache returns stale plans once a freed
+    # state's address is reused by the next playout.
+    cache = state.__dict__.setdefault("_plan_demand_cache", {})
+    key = (id(state), len(state.action_records), color)
+    hit = cache.get(key)
     if hit is not None:
         return hit
     if not _in_expand_first(state, color) and _city_plan(state, color):
@@ -805,9 +805,9 @@ def _plan_demand(state, color) -> dict:
         if _in_road_race(state, color):
             for r, extra in _ROAD_RACE_EXTRA.items():
                 demand[r] += extra
-    if len(_PLAN_DEMAND_CACHE) > 256:
-        _PLAN_DEMAND_CACHE.clear()
-    _PLAN_DEMAND_CACHE[key] = demand
+    if len(cache) > 64:
+        cache.clear()
+    cache[key] = demand
     return demand
 
 
