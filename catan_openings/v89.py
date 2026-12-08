@@ -1044,16 +1044,26 @@ def _settle_shortfall(counts) -> int:
 
 
 def _unfair_accept(state, color, trade) -> bool:
-    """Accepting this offer gives more cards than we get, or moves us further from our
-    nearest build. Humans don't hand rivals free cards (big hands spend down instead)."""
+    """Accepting this offer moves us further from our nearest build, or overpays without a
+    reason. Paying one extra card is fine only if the cards we give are surplus (our
+    nearest build doesn't need them) and what we get leaves that build at most one card away."""
     give, get = trade[5:10], trade[0:5]
-    if sum(int(x) for x in give) > sum(int(x) for x in get):
-        return True
     hand = _hand_counts(state, color)
     after = [hand[i] - int(give[i]) + int(get[i]) for i in range(5)]
     if any(x < 0 for x in after):
         return True
-    return _build_distance(state, color, after) > _build_distance(state, color, hand)
+    now = _build_distance(state, color, hand)
+    then = _build_distance(state, color, after)
+    if then > now:
+        return True
+    extra = sum(int(x) for x in give) - sum(int(x) for x in get)
+    if extra <= 0:
+        return False
+    if extra > 1:
+        return True
+    given_only = [hand[i] - int(give[i]) for i in range(5)]
+    surplus = _build_distance(state, color, given_only) == now
+    return not (surplus and then < now and then <= 1)
 
 
 def _settle_spot_ready(state, color) -> bool:
