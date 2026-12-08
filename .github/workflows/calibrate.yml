@@ -46,6 +46,11 @@ on:
         required: false
         default: false
         type: boolean
+      fixed_dice:
+        description: Same dice every run (for comparing bot changes); off = fresh random dice
+        required: false
+        default: false
+        type: boolean
       note:
         description: Note stored on the jsonl rows
         required: false
@@ -141,6 +146,9 @@ jobs:
           echo "Board: ${{ inputs.board_json }}"
           echo "Resume: ${{ inputs.resume }}"
           ls -la "${{ inputs.board_json }}"
+          dice=()
+          if [ "${{ inputs.fixed_dice }}" = "true" ]; then dice=(--fixed-dice); fi
+          echo "Fixed dice: ${{ inputs.fixed_dice }}"
           if [ "${{ inputs.resume }}" = "true" ]; then
             test -f "$OUT_JSONL"
             python calibrate_cli.py \
@@ -153,6 +161,7 @@ jobs:
               --round2 "${{ inputs.round2 }}" \
               --checkpoint-every "${{ inputs.checkpoint_every }}" \
               --workers "${{ inputs.workers }}" \
+              "${dice[@]}" \
               --note "${{ inputs.note }}"
           else
             python calibrate_cli.py \
@@ -163,6 +172,7 @@ jobs:
               --round2 "${{ inputs.round2 }}" \
               --checkpoint-every "${{ inputs.checkpoint_every }}" \
               --workers "${{ inputs.workers }}" \
+              "${dice[@]}" \
               --note "${{ inputs.note }}"
           fi
 

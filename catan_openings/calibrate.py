@@ -417,6 +417,7 @@ def run_calibration(
     games_done_start: int = 0,
     n_candidates: int = 9,
     rng: random.Random | None = None,
+    fixed_dice: bool = False,
     status: StatusFn | None = None,
     case_id: str | None = None,
     persist: bool = True,
@@ -437,9 +438,9 @@ def run_calibration(
     resume mid-pick stats/seeds from the last checkpoint).
     """
     status = status or (lambda _m: None)
-    # Without an explicit rng, each pick plays fixed dice (case id + pick number), so runs
-    # before and after a bot change are compared on the same games.
-    fixed_dice = rng is None
+    # fixed_dice: each pick replays the same games (seeded by case id + pick number), so runs
+    # before and after a bot change are compared on the same dice.
+    rng = rng or random.Random()
     round1_games = max(1, int(round1_games))
     round2_games = max(0, int(round2_games))
     round2_top = max(1, int(round2_top))

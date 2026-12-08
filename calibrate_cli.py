@@ -74,6 +74,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--workers", type=int, default=None, help="Process pool size (Colab: try 2)")
     p.add_argument("--resume", action="store_true", help="Continue from latest checkpoint for this case")
     p.add_argument("--note", default=None)
+    p.add_argument(
+        "--fixed-dice",
+        action="store_true",
+        help="Same dice per case+pick every run (compare bot changes); default is fresh random dice",
+    )
     args = p.parse_args(argv)
 
     if args.board_json:
@@ -159,6 +164,7 @@ def main(argv: list[str] | None = None) -> int:
             resume_state=resume_state,
             games_done_start=games_done_start,
             case_id=case_id,
+            fixed_dice=args.fixed_dice,
             note=args.note or entry.get("note") or "cli calibrate",
             persist=True,
             history_path=out_path,
