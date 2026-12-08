@@ -1043,6 +1043,19 @@ def _settle_shortfall(counts) -> int:
     return sum(max(0, 1 - counts[_RES.index(r)]) for r in ("WOOD", "BRICK", "SHEEP", "WHEAT"))
 
 
+def _unfair_accept(state, color, trade) -> bool:
+    """Accepting this offer gives more cards than we get, or moves us further from our
+    nearest build. Humans don't hand rivals free cards (big hands spend down instead)."""
+    give, get = trade[5:10], trade[0:5]
+    if sum(int(x) for x in give) > sum(int(x) for x in get):
+        return True
+    hand = _hand_counts(state, color)
+    after = [hand[i] - int(give[i]) + int(get[i]) for i in range(5)]
+    if any(x < 0 for x in after):
+        return True
+    return _build_distance(state, color, after) > _build_distance(state, color, hand)
+
+
 def _settle_spot_ready(state, color) -> bool:
     """A legal settlement spot is already on our road network."""
     return bool(state.board.buildable_node_ids(color))
@@ -1221,6 +1234,7 @@ class V89HumanTradePlayer(V89Player):
     friendly_confirms = 0
     robber_highest_vp = 0
     city_fuel_rejects = 0
+    unfair_rejects = 0
     spend_downs: dict = defaultdict(int)
 
     def decide(self, game, playable_actions):
@@ -1287,6 +1301,8 @@ class V89HumanTradePlayer(V89Player):
             we_get = trade[0:5]
             if any(hand[i] < int(we_give[i]) for i in range(5)):
                 return None
+            if _unfair_accept(game.state, self.color, trade):
+                return None
 
             # One ore/wheat short of a city: accept if the offer supplies that card.
             need = _city_one_card_short(game.state, self.color)
@@ -1338,6 +1354,11 @@ class V89HumanTradePlayer(V89Player):
                 game.state, self.color, trade[5:10], trade[0:5]
             ):
                 V89HumanTradePlayer.city_fuel_rejects += 1
+                return next(
+                    a for a in playable_actions if a.action_type == ActionType.REJECT_TRADE
+                )
+            if _unfair_accept(game.state, self.color, trade):
+                V89HumanTradePlayer.unfair_rejects += 1
                 return next(
                     a for a in playable_actions if a.action_type == ActionType.REJECT_TRADE
                 )
