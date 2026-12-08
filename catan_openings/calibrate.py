@@ -437,7 +437,9 @@ def run_calibration(
     resume mid-pick stats/seeds from the last checkpoint).
     """
     status = status or (lambda _m: None)
-    rng = rng or random.Random()
+    # Without an explicit rng, each pick plays fixed dice (case id + pick number), so runs
+    # before and after a bot change are compared on the same games.
+    fixed_dice = rng is None
     round1_games = max(1, int(round1_games))
     round2_games = max(0, int(round2_games))
     round2_top = max(1, int(round2_top))
@@ -581,7 +583,7 @@ def run_calibration(
             round1_games=round1_games,
             round2_games=round2_games,
             round2_top=round2_top,
-            rng=rng,
+            rng=random.Random(f"calibrate|{case_id or ''}|pick {pick}") if fixed_dice else rng,
             status=pick_status,
             force_nodes=[human_node],
             force_roads=human_force_roads,
