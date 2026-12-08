@@ -250,42 +250,15 @@ def _node_has_port(state, node: int) -> bool:
     return False
 
 
-# A resource we roll at most this many pips of is scarce; a node adding this many fixes it.
-_SCARCE_PIPS = 3
+def _expand_node_score(state, color, node: int, demand=None) -> tuple[int, float]:
+    """Rank an expansion vertex: missing resources first, then its plan-weighted value.
 
-
-def _node_pips_by_resource(state, node: int) -> list[int]:
-    pips = [0] * 5
-    for t in state.board.map.adjacent_tiles.get(node, []):
-        if t.resource is not None and t.number:
-            pips[_RES.index(str(t.resource))] += 6 - abs(7 - int(t.number))
-    return pips
-
-
-def _fixes_scarce(state, color, node: int) -> int:
-    """1 if the node adds >= _SCARCE_PIPS of a resource we roll at most _SCARCE_PIPS of."""
-    from catanatron.models.enums import CITY, SETTLEMENT
-
-    ours = [0] * 5
-    for kind, mult in ((SETTLEMENT, 1), (CITY, 2)):
-        for n in state.buildings_by_color[color][kind]:
-            for i, p in enumerate(_node_pips_by_resource(state, n)):
-                ours[i] += mult * p
-    adds = _node_pips_by_resource(state, node)
-    return int(any(ours[i] <= _SCARCE_PIPS and adds[i] >= _SCARCE_PIPS for i in range(5)))
-
-
-def _expand_node_score(state, color, node: int) -> tuple[int, int, int, int]:
-    """Rank an expansion vertex: missing resource, scarce resource, port, then dots.
-
-    Generic early-race priority — not board-specific.
+    The value (``_spot_value``) weighs pips and any port by what our plan spends.
     """
     missing = _missing_resources(state, color)
     return (
         len(_node_resource_names(state, node) & missing),
-        _fixes_scarce(state, color, node),
-        1 if _node_has_port(state, node) else 0,
-        _node_dots_quick(state, node),
+        _spot_value(state, color, node, demand=demand),
     )
 
 
@@ -311,12 +284,12 @@ def _road_network_nodes(state, color) -> set[int]:
     return nodes
 
 
-def _expand_target_qualifies(state, color, node: int) -> bool:
-    """A first-expansion target: a missing resource, else a port, a scarce resource, or a strong node.
+def _expand_target_qualifies(state, color, node: int, demand=None) -> bool:
+    """A first-expansion target: a missing resource, else a port or a node worth our weakest building.
 
     While any resource is missing, only nodes that add one qualify. Otherwise a node
-    qualifies if it has a port, adds >= _SCARCE_PIPS of a resource we roll at most
-    _SCARCE_PIPS of, or is as strong (pips) as our weakest building.
+    qualifies if it has a port or its plan-weighted value (``_spot_value``) is at least
+    that of our weakest building.
     """
     from catanatron.models.enums import CITY, SETTLEMENT
 
@@ -330,9 +303,9 @@ def _expand_target_qualifies(state, color, node: int) -> bool:
     )
     if not owned:
         return False
-    if _fixes_scarce(state, color, node):
-        return True
-    return _node_dots_quick(state, node) >= min(_node_dots_quick(state, n) for n in owned)
+    demand = _plan_demand(state, color) if demand is None else demand
+    weakest = min(_spot_value(state, color, n, demand, with_port=False) for n in owned)
+    return _spot_value(state, color, node, demand, with_port=False) >= weakest
 
 
 def _pending_expand_tips(state, color) -> list[int]:
@@ -342,26 +315,28 @@ def _pending_expand_tips(state, color) -> list[int]:
     spot, hold for that settle instead of extending further or spending its cards.
     """
     buildable = state.board.board_buildable_ids
-    return sorted(
-        int(node)
-        for node in _road_network_nodes(state, color)
-        if node in buildable and _expand_target_qualifies(state, color, node)
-    )
+    tips = [n for n in _road_network_nodes(state, color) if n in buildable]
+    if not tips:
+        return []
+    demand = _plan_demand(state, color)
+    return sorted(int(n) for n in tips if _expand_target_qualifies(state, color, n, demand))
 
 
 def _best_expand_settle(state, color, playable_actions):
-    """Best legal settlement for early expand (missing > scarce > port > dots).
+    """Best legal settlement for early expand (missing resources, then plan-weighted value).
 
     While any resource is still missing, only settles that add a missing resource
     qualify — never a same-palette higher-dot node.
     """
     missing = _missing_resources(state, color)
+    settles = [a for a in playable_actions if a.action_type == ActionType.BUILD_SETTLEMENT]
+    if not settles:
+        return None
+    demand = _plan_demand(state, color)
     scored = []
-    for a in playable_actions:
-        if a.action_type != ActionType.BUILD_SETTLEMENT:
-            continue
+    for a in settles:
         node = int(a.value)
-        score = _expand_node_score(state, color, node)
+        score = _expand_node_score(state, color, node, demand)
         if missing and score[0] < 1:
             continue
         scored.append((score, node, a))
@@ -371,12 +346,12 @@ def _best_expand_settle(state, color, playable_actions):
     return scored[0][2]
 
 
-def _road_expand_score(state, color, edge) -> int:
+def _road_expand_score(state, color, edge) -> float:
     """How well a road leads toward a strong *legal* settlement spot.
 
     Only empty spots that satisfy the distance rule count: the far endpoint itself,
     or one more open road beyond it (scored one point lower). While resources are
-    missing, dots-only spots score 0.
+    missing, spots that add none score 0.
     """
     from catanatron.models.board import STATIC_GRAPH
     from catanatron.models.enums import CITY, SETTLEMENT
@@ -388,16 +363,20 @@ def _road_expand_score(state, color, edge) -> int:
     buildable = set(board.board_buildable_ids)
     land = set(board.map.land_nodes)
     missing = _missing_resources(state, color)
+    demand = None
 
-    def _spot(node: int) -> int:
+    def _spot(node: int) -> float:
+        nonlocal demand
         if node not in buildable:
             return 0
-        miss, scarce, port, dots = _expand_node_score(state, color, node)
+        if demand is None:
+            demand = _plan_demand(state, color)
+        miss, value = _expand_node_score(state, color, node, demand)
         if missing and miss < 1:
             return 0
-        return miss * 100 + scarce * 40 + port * 20 + dots
+        return miss * 1000 + value * 10 + 1
 
-    def _via(node: int, came_from: int) -> int:
+    def _via(node: int, came_from: int) -> float:
         best = _spot(node)
         if board.get_node_color(node) not in (None, color):
             return best
@@ -797,36 +776,91 @@ def _offer_gives_needed_city_fuel(action, state, color) -> bool:
     )
 
 
-# What each plan spends, per resource (city plan: cities + devs; expand plan: settlements).
+# What each plan spends, per resource (city plan: cities + devs; expand plan: a settlement
+# plus the road to reach it). A Longest Road race adds another road.
 _CITY_PLAN_DEMAND = {"ORE": 4, "WHEAT": 4, "SHEEP": 2, "WOOD": 1, "BRICK": 1}
-_EXPAND_PLAN_DEMAND = {"WOOD": 1, "BRICK": 1, "SHEEP": 1, "WHEAT": 1, "ORE": 0.25}
+_EXPAND_PLAN_DEMAND = {"WOOD": 2, "BRICK": 2, "SHEEP": 1, "WHEAT": 1, "ORE": 0.25}
+_ROAD_RACE_EXTRA = {"WOOD": 1, "BRICK": 1}
 
 
-def _city_node_value(state, color, node: int) -> float:
-    """How much upgrading ``node`` helps: its pips, weighted toward resources we are short on.
+def _in_road_race(state, color) -> bool:
+    """Longest Road is within reach (gap <= 4) and we out-produce every opponent in wood+brick."""
+    gap = _longest_road_gap(state, color)
+    return gap is not None and 0 < gap <= 4 and _best_road_producer(state, color)
 
-    Weight per resource = what the current plan spends of it (``_city_plan``) divided by
-    our current pips of it + 1. A resource we can trade 2:1 is worth at least half of
-    our scarcest need, since its surplus becomes any card.
-    """
+
+_PLAN_DEMAND_CACHE: dict = {}
+
+
+def _plan_demand(state, color) -> dict:
+    """Per-resource demand of our plan. Before the first expansion we judge spots as expansions."""
+    key = (id(state), len(state.action_records), state.num_turns, len(state.board.roads), color)
+    hit = _PLAN_DEMAND_CACHE.get(key)
+    if hit is not None:
+        return hit
+    if not _in_expand_first(state, color) and _city_plan(state, color):
+        demand = _CITY_PLAN_DEMAND
+    else:
+        demand = dict(_EXPAND_PLAN_DEMAND)
+        if _in_road_race(state, color):
+            for r, extra in _ROAD_RACE_EXTRA.items():
+                demand[r] += extra
+    if len(_PLAN_DEMAND_CACHE) > 256:
+        _PLAN_DEMAND_CACHE.clear()
+    _PLAN_DEMAND_CACHE[key] = demand
+    return demand
+
+
+def _supply_pips(state, color) -> dict:
     from catanatron.models.enums import CITY, SETTLEMENT
 
-    demand = _CITY_PLAN_DEMAND if _city_plan(state, color) else _EXPAND_PLAN_DEMAND
     supply = {r: 0 for r in _RES}
     for kind, mult in ((SETTLEMENT, 1), (CITY, 2)):
         for n in state.buildings_by_color[color][kind]:
             for t in state.board.map.adjacent_tiles.get(n, []):
                 if t.resource is not None and t.number:
                     supply[str(t.resource)] += mult * (6 - abs(7 - int(t.number)))
+    return supply
+
+
+def _node_port_resource(state, node: int):
+    """(True, resource or None for 3:1) if the node is on a port, else (False, None)."""
+    for resource, nodes in state.board.map.port_nodes.items():
+        if int(node) in nodes:
+            return True, (str(resource) if resource is not None else None)
+    return False, None
+
+
+def _spot_value(state, color, node: int, demand=None, with_port: bool = True) -> float:
+    """Plan-weighted value of building on ``node``: its pips plus any port gain.
+
+    Weight per pip = plan demand / (our pips of that resource + 1), at least our scarcest
+    need / our trade rate for it (tradeable surplus becomes any card). A port is worth the
+    extra cards it lets us convert from our current production at the better rate.
+    """
+    demand = _plan_demand(state, color) if demand is None else demand
+    supply = _supply_pips(state, color)
     need = {r: demand[r] / (supply[r] + 1) for r in _RES}
     scarcest = max(need.values())
+    rates = {r: _best_trade_rate(state, color, r) for r in _RES}
     value = 0.0
     for t in state.board.map.adjacent_tiles.get(node, []):
         if t.resource is not None and t.number:
             r = str(t.resource)
-            per_pip = max(need[r], scarcest / _best_trade_rate(state, color, r))
-            value += (6 - abs(7 - int(t.number))) * per_pip
+            value += (6 - abs(7 - int(t.number))) * max(need[r], scarcest / rates[r])
+    if with_port:
+        on_port, port_res = _node_port_resource(state, node)
+        if on_port:
+            for r in _RES:
+                new_rate = min(rates[r], 2 if port_res == r else 3 if port_res is None else 4)
+                value += supply[r] * scarcest * (1 / new_rate - 1 / rates[r])
     return value
+
+
+def _city_node_value(state, color, node: int) -> float:
+    """How much upgrading ``node`` helps: its pips weighted by what our current plan spends."""
+    demand = _CITY_PLAN_DEMAND if _city_plan(state, color) else _EXPAND_PLAN_DEMAND
+    return _spot_value(state, color, node, demand=demand, with_port=False)
 
 
 def _best_city_action(state, color, cities):
