@@ -506,7 +506,8 @@ def _port_city_engine(state, color) -> bool:
     """Complete-resource ore/wheat seat with a 2:1 port — city/dev midgame.
 
     Generic: no board-specific nodes. Requires post-expand, all five resources,
-    ore+wheat production, a commodity port, and an upgradable settlement.
+    ore+wheat production, a commodity port, an upgradable settlement, and the city
+    plan (when expanding is the faster VP, the port feeds roads and settlements).
     """
     from catanatron.models.enums import SETTLEMENT
 
@@ -520,7 +521,7 @@ def _port_city_engine(state, color) -> bool:
         return False
     if not _owned_has_resource_port(state, color):
         return False
-    return True
+    return _city_plan(state, color)
 
 
 def _engine_until_first_city(state, color) -> bool:
@@ -1091,14 +1092,18 @@ def _settle_spot_ready(state, color) -> bool:
 
 def _build_distance(state, color, counts) -> int:
     """Cards missing for our nearest build: a city (if we own a settlement) or a
-    settlement (if a legal spot is on our network). 99 if neither is possible."""
+    settlement plus the roads to the nearest legal spot (up to two roads away).
+    99 if neither is possible."""
     from catanatron.models.enums import SETTLEMENT
 
     best = 99
     if state.buildings_by_color[color][SETTLEMENT]:
         best = max(0, 3 - counts[_ORE_I]) + max(0, 2 - counts[_WHEAT_I])
-    if _settle_spot_ready(state, color):
-        best = min(best, _settle_shortfall(counts))
+    roads = 0 if _settle_spot_ready(state, color) else _roads_to_open_spot(state, color, max_roads=2)
+    if roads is not None:
+        settle = _settle_shortfall(counts) - max(0, 1 - counts[_WOOD_I]) - max(0, 1 - counts[_BRICK_I])
+        settle += max(0, 1 + roads - counts[_WOOD_I]) + max(0, 1 + roads - counts[_BRICK_I])
+        best = min(best, settle)
     return best
 
 
@@ -1596,11 +1601,34 @@ class V89HumanTradePlayer(V89Player):
                             best = cand
                         continue
                     if not protecting:
-                        # Expand-first etc.: unlocking settle/road/dev is fine at any hand.
+                        # A road/dev unlock must also bring our nearest build closer (no
+                        # roads past an open spot, no dev paid with settlement cards).
+                        if ActionType.BUILD_SETTLEMENT not in unlocked and not city_unlock:
+                            hand = _hand_counts(game.state, self.color)
+                            give, get = _maritime_vectors(trade)
+                            after = [hand[i] - give[i] + get[i] for i in range(5)]
+                            if _build_distance(game.state, self.color, after) >= _build_distance(
+                                game.state, self.color, hand
+                            ):
+                                continue
                         cand = (0, rank, rate, trade)
                         if best is None or cand < best:
                             best = cand
                         continue
+            if not protecting and not _city_plan(game.state, self.color) and rate <= 3:
+                # Expand plan: port surplus into roads/settlement cards (nearest build closer,
+                # without spending cards that build needs).
+                give, get = _maritime_vectors(trade)
+                hand = _hand_counts(game.state, self.color)
+                now = _build_distance(game.state, self.color, hand)
+                given_only = [hand[i] - give[i] for i in range(5)]
+                after = [given_only[i] + get[i] for i in range(5)]
+                then = _build_distance(game.state, self.color, after)
+                if now < 99 and then < now and _build_distance(game.state, self.color, given_only) == now:
+                    cand = (1, then, rate, trade)
+                    if best is None or cand < best:
+                        best = cand
+                    continue
             if protecting and force_city_trade:
                 after_short = _city_card_shortfall(g2.state, self.color)
                 # During first-city hunt, any shortfall cut counts (ore-port → wheat OK
