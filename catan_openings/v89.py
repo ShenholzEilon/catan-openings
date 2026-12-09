@@ -752,6 +752,24 @@ def _trade_raises_city_shortfall(state, color, give, get) -> bool:
     )
 
 
+def _early_ore_buy(state, color, action) -> bool:
+    """Before the first expansion, a port/bank trade that buys ore without making a city
+    affordable now (and without a discard risk). Expansion needs roads and a settlement."""
+    from catanatron.models.enums import SETTLEMENT
+
+    if action.action_type != ActionType.MARITIME_TRADE or _maritime_gets(action) != "ORE":
+        return False
+    if not _in_expand_first(state, color) or _discard_risky(state, color):
+        return False
+    give, get = _maritime_vectors(action)
+    hand = _hand_counts(state, color)
+    after = [hand[i] - give[i] + get[i] for i in range(5)]
+    city_now = bool(state.buildings_by_color[color][SETTLEMENT]) and (
+        after[_ORE_I] >= 3 and after[_WHEAT_I] >= 2
+    )
+    return not city_now
+
+
 def _maritime_vectors(action) -> tuple[list[int], list[int]]:
     give = [0] * 5
     for r in _maritime_give_names(action):
@@ -1549,6 +1567,8 @@ class V89HumanTradePlayer(V89Player):
         # kind: 0=unlock city, 1=cut city shortfall, 2=safe dump
         best = None
         for trade in ports:
+            if _early_ore_buy(game.state, self.color, trade):
+                continue
             g2 = game.copy()
             try:
                 g2.execute(trade)
@@ -1636,6 +1656,7 @@ class V89PortBuildPlayer(V89HumanTradePlayer):
     overweight_sinks = 0
     early_expand_roads = 0
     early_expand_settles = 0
+    early_ore_blocks = 0
     # Back-compat aliases for older audits.
     missing_resource_roads = 0
     missing_resource_expands = 0
@@ -1698,6 +1719,11 @@ class V89PortBuildPlayer(V89HumanTradePlayer):
         self._stop_offers_after_completes(game)
 
         action = super().decide(game, playable_actions)
+        if _early_ore_buy(game.state, self.color, action):
+            V89PortBuildPlayer.early_ore_blocks += 1
+            action = _best_road_toward_expand(game.state, self.color, playable_actions) or next(
+                (a for a in playable_actions if a.action_type == ActionType.END_TURN), action
+            )
         action = self._rewrite_bank_to_port(game, playable_actions, action)
         action = self._suppress_offer(game, playable_actions, action)
         action = self._guard_city_fuel(game, playable_actions, action)
