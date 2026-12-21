@@ -1,6 +1,6 @@
 {
   "id": "World cup 2026 game 1",
-  "note": "",
+  "note": "gha wc2026 g1 \u00b7 merged players 2-4 picks 2+7, 3+6, 4+5",
   "tiles": [
     [
       "sheep",
@@ -165,10 +165,10 @@
     },
     {
       "pick": 4,
-      "settlement": 21,
+      "settlement": 9,
       "road": [
-        21,
-        43
+        8,
+        9
       ],
       "color": "ORANGE",
       "seat": 4,
@@ -176,10 +176,10 @@
     },
     {
       "pick": 5,
-      "settlement": 9,
+      "settlement": 21,
       "road": [
-        8,
-        9
+        21,
+        43
       ],
       "color": "ORANGE",
       "seat": 4,
@@ -223,8 +223,8 @@
     18,
     20,
     12,
-    21,
     9,
+    21,
     6,
     14,
     24
@@ -576,13 +576,13 @@
         "seq": 4,
         "color": "ORANGE",
         "kind": "settlement",
-        "node": 21
+        "node": 9
       },
       {
         "seq": 5,
         "color": "ORANGE",
         "kind": "settlement",
-        "node": 9
+        "node": 21
       },
       {
         "seq": 6,
@@ -1039,36 +1039,28 @@
       "largest_army": false,
       "longest_road": false,
       "vp_cards": 2,
-      "victory_points": 7,
-      "dev_cards": 3,
-      "dev_cards_unknown": false
+      "victory_points": 7
     },
     "RED": {
       "knights": 1,
       "largest_army": false,
       "longest_road": false,
       "vp_cards": 0,
-      "victory_points": 7,
-      "dev_cards": 2,
-      "dev_cards_unknown": false
+      "victory_points": 7
     },
     "BLUE": {
       "knights": 6,
       "largest_army": true,
       "longest_road": true,
       "vp_cards": 2,
-      "victory_points": 11,
-      "dev_cards": 8,
-      "dev_cards_unknown": false
+      "victory_points": 11
     },
     "ORANGE": {
       "knights": 0,
       "largest_army": false,
       "longest_road": false,
       "vp_cards": 1,
-      "victory_points": 8,
-      "dev_cards": 5,
-      "dev_cards_unknown": false
+      "victory_points": 8
     }
   }
 }
