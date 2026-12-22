@@ -54,7 +54,9 @@
   a { color: #f9e79f; }
   .err { background: #922b21; border-radius: 8px; padding: 8px 10px; margin: 8px 0; }
   .okmsg { background: #1e8449; border-radius: 8px; padding: 8px 10px; margin: 8px 0; }
-  .eg-grid { display: grid; grid-template-columns: 1.2fr repeat(5, 1fr); gap: 4px 6px; font-size: 12px; align-items: center; }
+  .eg-seat { background: #0e2f44; border-radius: 8px; padding: 8px 10px; margin: 6px 0; }
+  .eg-fields { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin-top: 6px; font-size: 12px; }
+  .eg-fields label { display: flex; align-items: center; gap: 4px; }
   .eg-grid .head { color: #f9e79f; font-weight: bold; }
 </style>
 </head>
@@ -426,7 +428,7 @@ function buildOrderHtml() {
 function blankEndgame() {
   const eg = {};
   for (const c of COLORS) {
-    eg[c] = { knights: 0, largest_army: false, longest_road: false, vp_cards: 0, victory_points: 0 };
+    eg[c] = { knights: 0, largest_army: false, longest_road: false, vp_cards: 0, victory_points: 0, dev_cards: null, dev_cards_unknown: true };
   }
   return eg;
 }
@@ -913,30 +915,44 @@ function readEndgameForm() {
   for (const c of seats) {
     const kn = document.getElementById(`eg-k-${c}`);
     if (!kn) continue;
+    const unk = !!document.getElementById(`eg-devu-${c}`)?.checked;
     endgame[c] = {
       knights: +kn.value || 0,
       largest_army: !!document.getElementById(`eg-la-${c}`)?.checked,
       longest_road: !!document.getElementById(`eg-lr-${c}`)?.checked,
       vp_cards: +(document.getElementById(`eg-vp-${c}`)?.value || 0),
       victory_points: +(document.getElementById(`eg-tot-${c}`)?.value || 0),
+      dev_cards: unk ? null : +(document.getElementById(`eg-dev-${c}`)?.value || 0),
+      dev_cards_unknown: unk,
     };
   }
 }
+window.toggleDevUnknown = (c) => {
+  const box = document.getElementById(`eg-devu-${c}`);
+  const inp = document.getElementById(`eg-dev-${c}`);
+  if (!box || !inp) return;
+  inp.disabled = box.checked;
+  if (box.checked) inp.value = "";
+  else if (inp.value === "") inp.value = "0";
+  readEndgameForm();
+};
 function endgameHtml() {
   let html = `<h3>Endgame stats</h3>
-    <div class="muted">Knights played, who held LA / LR, VP cards, and final victory points.</div>
-    <div class="eg-grid" style="margin-top:8px">
-      <div class="head">Seat</div><div class="head">Knights</div><div class="head">LA</div><div class="head">LR</div><div class="head">VP cards</div><div class="head">Total VP</div>`;
+    <div class="muted">Knights played, who held LA / LR, VP cards, final victory points, and development cards still in hand. Check <b>unknown</b> if you cannot see a player's held dev cards.</div>`;
   seats.forEach((c, i) => {
-    const s = endgame[c] || { knights: 0, largest_army: false, longest_road: false, vp_cards: 0, victory_points: 0 };
-    html += `<div><span class="swatch" style="background:${PLAYER_COLORS[c]}"></span>P${i+1} ${c}</div>
-      <div><input id="eg-k-${c}" type="number" min="0" max="20" value="${s.knights}" style="width:60px"></div>
-      <div><input id="eg-la-${c}" type="checkbox" ${s.largest_army?"checked":""}></div>
-      <div><input id="eg-lr-${c}" type="checkbox" ${s.longest_road?"checked":""}></div>
-      <div><input id="eg-vp-${c}" type="number" min="0" max="5" value="${s.vp_cards}" style="width:60px"></div>
-      <div><input id="eg-tot-${c}" type="number" min="0" max="20" value="${s.victory_points}" style="width:60px"></div>`;
+    const s = endgame[c] || { knights: 0, largest_army: false, longest_road: false, vp_cards: 0, victory_points: 0, dev_cards: null, dev_cards_unknown: true };
+    const unk = s.dev_cards_unknown !== false && (s.dev_cards_unknown || s.dev_cards == null);
+    html += `<div class="eg-seat"><span class="swatch" style="background:${PLAYER_COLORS[c]}"></span><b>P${i+1} ${c}</b>
+      <div class="eg-fields">
+        <label>Knights <input id="eg-k-${c}" type="number" min="0" max="20" value="${s.knights}" style="width:56px"></label>
+        <label><input id="eg-la-${c}" type="checkbox" ${s.largest_army?"checked":""}> LA</label>
+        <label><input id="eg-lr-${c}" type="checkbox" ${s.longest_road?"checked":""}> LR</label>
+        <label>VP cards <input id="eg-vp-${c}" type="number" min="0" max="5" value="${s.vp_cards}" style="width:56px"></label>
+        <label>Total VP <input id="eg-tot-${c}" type="number" min="0" max="20" value="${s.victory_points}" style="width:56px"></label>
+        <label>Dev cards held <input id="eg-dev-${c}" type="number" min="0" max="25" value="${unk ? "" : (s.dev_cards ?? 0)}" style="width:56px" ${unk ? "disabled" : ""}></label>
+        <label><input id="eg-devu-${c}" type="checkbox" ${unk ? "checked" : ""} onchange="toggleDevUnknown('${c}')"> unknown</label>
+      </div></div>`;
   });
-  html += `</div>`;
   return html;
 }
 

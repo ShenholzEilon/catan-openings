@@ -90,7 +90,7 @@ With the trainer running, open `http://127.0.0.1:8000/calibrate`. Archive a **ma
 1. Board (tiles + ports on any coastal spots) and seat order  
 2. Opening snake: each of the 8 picks = settlement **and** road  
 3. Final board progress (extra roads / settles / cities)  
-4. Endgame per seat: knights, LA, LR, VP cards, total VP  
+4. Endgame per seat: knights, LA, LR, VP cards, total VP, and development cards still in hand (or check **unknown**)  
 
 Use **Save master board** — writes `master_boards.jsonl` and can be **Load**ed back anytime. Optionally run selected-pick sims (with checkpoints / resume) from the calibrate UI, or headless via `calibrate_cli.py`.
 

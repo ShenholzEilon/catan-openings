@@ -287,7 +287,8 @@ def _road_network_nodes(state, color) -> set[int]:
 def _expand_target_qualifies(state, color, node: int, demand=None) -> bool:
     """A first-expansion target: a missing resource, else a port or a node worth our weakest building.
 
-    While any resource is missing, only nodes that add one qualify. Otherwise a node
+    While any resource is missing, nodes that add one qualify — and so do port nodes
+    (a strong port tile now, trade for the missing resource later). Otherwise a node
     qualifies if it has a port or its plan-weighted value (``_spot_value``) is at least
     that of our weakest building.
     """
@@ -295,7 +296,7 @@ def _expand_target_qualifies(state, color, node: int, demand=None) -> bool:
 
     missing = _missing_resources(state, color)
     if missing:
-        return bool(_node_resource_names(state, node) & missing)
+        return bool(_node_resource_names(state, node) & missing) or _node_has_port(state, node)
     if _node_has_port(state, node):
         return True
     owned = list(state.buildings_by_color[color][SETTLEMENT]) + list(
@@ -325,8 +326,8 @@ def _pending_expand_tips(state, color) -> list[int]:
 def _best_expand_settle(state, color, playable_actions):
     """Best legal settlement for early expand (missing resources, then plan-weighted value).
 
-    While any resource is still missing, only settles that add a missing resource
-    qualify — never a same-palette higher-dot node.
+    While any resource is still missing, settles that add a missing resource qualify,
+    as do port settles — missing-resource settles still rank first.
     """
     missing = _missing_resources(state, color)
     settles = [a for a in playable_actions if a.action_type == ActionType.BUILD_SETTLEMENT]
@@ -337,7 +338,7 @@ def _best_expand_settle(state, color, playable_actions):
     for a in settles:
         node = int(a.value)
         score = _expand_node_score(state, color, node, demand)
-        if missing and score[0] < 1:
+        if missing and score[0] < 1 and not _node_has_port(state, node):
             continue
         scored.append((score, node, a))
     if not scored:
@@ -349,9 +350,10 @@ def _best_expand_settle(state, color, playable_actions):
 def _road_expand_score(state, color, edge) -> float:
     """How well a road leads toward a strong *legal* settlement spot.
 
-    Only empty spots that satisfy the distance rule count: the far endpoint itself,
-    or one more open road beyond it (scored one point lower). While resources are
-    missing, spots that add none score 0.
+    Only empty spots that satisfy the distance rule count: the far endpoint itself
+    (one road away, top tier) or one more open road beyond it (two roads away, lower
+    tier — any one-road qualifying spot beats any two-road spot). While resources are
+    missing, spots that add none score 0 unless they have a port.
     """
     from catanatron.models.board import STATIC_GRAPH
     from catanatron.models.enums import CITY, SETTLEMENT
@@ -372,12 +374,17 @@ def _road_expand_score(state, color, edge) -> float:
         if demand is None:
             demand = _plan_demand(state, color)
         miss, value = _expand_node_score(state, color, node, demand)
-        if missing and miss < 1:
+        if missing and miss < 1 and not _node_has_port(state, node):
             return 0
         return miss * 1000 + value * 10 + 1
 
+    def _spot1(node: int) -> float:
+        """Score for a spot one road away: top tier, above any two-road spot."""
+        s = _spot(node)
+        return s + 10000 if s > 0 else s
+
     def _via(node: int, came_from: int) -> float:
-        best = _spot(node)
+        best = _spot1(node)
         if board.get_node_color(node) not in (None, color):
             return best
         for nb in STATIC_GRAPH.neighbors(node):
@@ -387,7 +394,7 @@ def _road_expand_score(state, color, edge) -> float:
                 continue
             s = _spot(nb)
             if s > 0:
-                best = max(best, s - 1)
+                best = max(best, s)
         return best
 
     a, b = int(edge[0]), int(edge[1])
@@ -395,7 +402,7 @@ def _road_expand_score(state, color, edge) -> float:
         return _via(b, a)
     if b in network and a not in network:
         return _via(a, b)
-    return max(_spot(a), _spot(b))
+    return max(_spot1(a), _spot1(b))
 
 
 def _best_road_toward_expand(state, color, playable_actions):
@@ -1085,6 +1092,65 @@ def _unfair_accept(state, color, trade) -> bool:
     return not (surplus and then < now and then <= 1)
 
 
+def _greedy_offer(action) -> bool:
+    """Our offer asks for more cards than it gives (every bot refuses these)."""
+    if action.action_type != ActionType.OFFER_TRADE:
+        return False
+    v = action.value
+    return sum(int(x) for x in v[0:5]) < sum(int(x) for x in v[5:10])
+
+
+def _build_chase_offer(state, color):
+    """One card from our nearest build: offer a spare card 1:1 for exactly that card.
+
+    After a 1:1 for that card was refused this turn, one 2-for-1 from spare cards.
+    The cards we give must not be needed for that build (same test as ``_unfair_accept``).
+    """
+    if not _can_still_offer(state) or _is_embargoed(state, color):
+        return None
+    hand = _hand_counts(state, color)
+    if _build_distance(state, color, hand) != 1:
+        return None
+    spent = {tuple(int(x) for x in t[:10]) for t in getattr(state, "spent_offers", ()) or ()}
+
+    def completes(give: list[int], need_i: int) -> bool:
+        after = [hand[i] - give[i] for i in range(5)]
+        if min(after) < 0:
+            return False
+        after[need_i] += 1
+        return _build_distance(state, color, after) == 0
+
+    def offer(give: list[int], need_i: int):
+        ask = [0] * 5
+        ask[need_i] = 1
+        return tuple(give + ask)
+
+    for need_i in range(5):
+        if not completes([0] * 5, need_i):
+            continue
+        by_count = sorted((i for i in range(5) if i != need_i and hand[i] > 0), key=lambda i: -hand[i])
+        for i in by_count:
+            give = [0] * 5
+            give[i] = 1
+            o = offer(give, need_i)
+            if completes(give, need_i) and o not in spent:
+                return Action(color, ActionType.OFFER_TRADE, o)
+        refused_one = any(sum(t[0:5]) == 1 and t[5 + need_i] == 1 and sum(t[5:10]) == 1 for t in spent)
+        tried_two = any(sum(t[0:5]) == 2 and t[5 + need_i] == 1 and sum(t[5:10]) == 1 for t in spent)
+        if not refused_one or tried_two:
+            continue
+        for a in by_count:
+            for b in by_count:
+                if b < a:
+                    continue
+                give = [0] * 5
+                give[a] += 1
+                give[b] += 1
+                if completes(give, need_i):
+                    return Action(color, ActionType.OFFER_TRADE, offer(give, need_i))
+    return None
+
+
 def _settle_spot_ready(state, color) -> bool:
     """A legal settlement spot is already on our road network."""
     return bool(state.board.buildable_node_ids(color))
@@ -1152,6 +1218,21 @@ def _spend_down_action(state, color, playable_actions):
     return _best_road_toward_expand(state, color, playable_actions) or (
         roads[0] if roads else None
     )
+
+
+def _dev_is_spare(state, color) -> bool:
+    """No build is within one card, and paying sheep + wheat + ore doesn't move the
+    nearest build further away."""
+    hand = _hand_counts(state, color)
+    if min(hand[_SHEEP_I], hand[_WHEAT_I], hand[_ORE_I]) < 1:
+        return False
+    now = _build_distance(state, color, hand)
+    if now <= 1:
+        return False
+    after = list(hand)
+    for i in (_SHEEP_I, _WHEAT_I, _ORE_I):
+        after[i] -= 1
+    return _build_distance(state, color, after) <= now
 
 
 def _dev_breaks_near_build(state, color) -> bool:
@@ -1268,6 +1349,9 @@ class V89HumanTradePlayer(V89Player):
     robber_highest_vp = 0
     city_fuel_rejects = 0
     unfair_rejects = 0
+    build_chase_offers = 0
+    greedy_offer_drops = 0
+    fair_swap_accepts = 0
     spend_downs: dict = defaultdict(int)
 
     def decide(self, game, playable_actions):
@@ -1285,17 +1369,45 @@ class V89HumanTradePlayer(V89Player):
         if friendly is not None:
             return friendly
 
+        chase = self._chase_build_offer(game, playable_actions)
+        if chase is not None:
+            return chase
+
         pick = self._prefer_port_maritime(game, playable_actions)
         if pick is not None:
             self._count_forced(pick)
             return pick
 
         self._stop_offers_after_completes(game)
-        action = super().decide(game, playable_actions)
+        action = self._net_decide(game, playable_actions)
         action = self._rewrite_bank_to_port(game, playable_actions, action)
         action = self._suppress_offer(game, playable_actions, action)
         action = self._embargo_filter_decision(game, playable_actions, action)
         return self._spend_down_if_risky(game, playable_actions, action)
+
+    def _chase_build_offer(self, game, playable_actions):
+        if not _offer_legal_now(game.state, playable_actions):
+            return None
+        offer = _build_chase_offer(game.state, self.color)
+        if offer is not None:
+            V89HumanTradePlayer.build_chase_offers += 1
+        return offer
+
+    def _net_decide(self, game, playable_actions):
+        """Value-net pick; an offer asking more than it gives is marked spent and re-asked."""
+        action = V89Player.decide(self, game, playable_actions)
+        for _ in range(OFFER_CAP):
+            if not _greedy_offer(action):
+                return action
+            V89HumanTradePlayer.greedy_offer_drops += 1
+            state = game.state
+            state.spent_offers = (*getattr(state, "spent_offers", ()), tuple(int(x) for x in action.value[:10]))
+            action = V89Player.decide(self, game, playable_actions)
+        if _greedy_offer(action):
+            kept = [a for a in playable_actions if a.action_type != ActionType.OFFER_TRADE]
+            end = next((a for a in kept if a.action_type == ActionType.END_TURN), None)
+            return end or (kept or list(playable_actions))[0]
+        return action
 
     def _spend_down_if_risky(self, game, playable_actions, action):
         """Ending the turn with a likely discard (expected loss >= 1 card): spend instead."""
@@ -1322,7 +1434,7 @@ class V89HumanTradePlayer(V89Player):
         game.state.spent_offers = (*spent, *((0,) * 10 for _ in range(pad)))
 
     def _friendly_domestic(self, game, playable_actions):
-        """Accept helpful non-embargoed offers; leave the rest (and confirm) to the net."""
+        """Accept helpful or fair 1:1 non-embargoed offers; leave the rest (and confirm) to the net."""
         types = {a.action_type for a in playable_actions}
         if ActionType.ACCEPT_TRADE in types and ActionType.REJECT_TRADE in types:
             offeror = _offeror_color(game.state)
@@ -1347,7 +1459,11 @@ class V89HumanTradePlayer(V89Player):
                 need_i = _RES.index(need)
                 one_short_hit = int(we_get[need_i]) > 0
 
-            if not one_short_hit and not _helpful_accept(game.state, self.color):
+            # Fair 1:1 swap: `_unfair_accept` above already guarantees this does not move
+            # us further from our nearest build, so accept even if the net/helpful test
+            # would refuse. (City-fuel protection below can still veto it.)
+            fair_swap = sum(int(x) for x in we_give) == 1 and sum(int(x) for x in we_get) == 1
+            if not one_short_hit and not fair_swap and not _helpful_accept(game.state, self.color):
                 return None
 
             # While saving for a city, never accept a deal that leaves us further from it.
@@ -1356,6 +1472,8 @@ class V89HumanTradePlayer(V89Player):
             ):
                 return None
             V89HumanTradePlayer.friendly_accepts += 1
+            if fair_swap and not one_short_hit and not _helpful_accept(game.state, self.color):
+                V89HumanTradePlayer.fair_swap_accepts += 1
             return next(
                 a for a in playable_actions if a.action_type == ActionType.ACCEPT_TRADE
             )
@@ -1667,7 +1785,8 @@ class V89PortBuildPlayer(V89HumanTradePlayer):
     - Plan (``_city_plan``, recomputed every turn): city vs expand by expected rounds to
       the next VP from our own production, hand, trade rates and roads to a legal spot.
       Every city-only rule (hunt, ore/wheat protection, dev timing) needs the city plan.
-    - City plan: no DEV before the 1st city unless a discard is likely; after it, settle
+    - City plan: no DEV before the 1st city unless a discard is likely or the dev is spare
+      (no build within one card, cards not needed by it); after it, settle
       > dev > road/end (keep cards when one card from the next build).
     - City target: settlement whose pips are scarcest for the plan (`_city_node_value`).
     - Roads: steer toward stronger expand targets when not holding / hunting.
@@ -1685,6 +1804,7 @@ class V89PortBuildPlayer(V89HumanTradePlayer):
     early_expand_roads = 0
     early_expand_settles = 0
     early_ore_blocks = 0
+    early_dev_buys = 0
     # Back-compat aliases for older audits.
     missing_resource_roads = 0
     missing_resource_expands = 0
@@ -1720,6 +1840,10 @@ class V89PortBuildPlayer(V89HumanTradePlayer):
         friendly = self._friendly_domestic(game, playable_actions)
         if friendly is not None:
             return friendly
+
+        chase = self._chase_build_offer(game, playable_actions)
+        if chase is not None:
+            return chase
 
         # One wheat/ore short of a city: take bank/port junk→that card before ending.
         one_short = self._chase_city_one_short(game, playable_actions)
@@ -1818,6 +1942,8 @@ class V89PortBuildPlayer(V89HumanTradePlayer):
     def _dev_and_overweight_policy(self, game, playable_actions, action):
         """Dev timing for seats that produce ore + wheat, under the city plan only.
 
+        - Before the first city, a spare dev (``_dev_is_spare``: no build within one card)
+          is bought instead of ending the turn, and is never held back by the rules below.
         - Before the first expansion, with a qualifying spot within two roads: no dev card
           unless holding is risky (the settlement needs the sheep and wheat).
         - City plan, before the first city: no dev card unless holding is risky.
@@ -1830,6 +1956,16 @@ class V89PortBuildPlayer(V89HumanTradePlayer):
         state = game.state
         if state.current_prompt != ActionPrompt.PLAY_TURN:
             return action
+        has_city = bool(state.buildings_by_color[self.color][CITY])
+        dev = next(
+            (a for a in playable_actions if a.action_type == ActionType.BUY_DEVELOPMENT_CARD),
+            None,
+        )
+        spare = dev is not None and _dev_is_spare(state, self.color)
+        if not has_city and spare and action.action_type in (ActionType.END_TURN, ActionType.BUY_DEVELOPMENT_CARD):
+            if action.action_type == ActionType.END_TURN:
+                V89PortBuildPlayer.early_dev_buys += 1
+            return dev
         if (
             action.action_type == ActionType.BUY_DEVELOPMENT_CARD
             and _early_expand_target_roads(state, self.color) is not None
@@ -1841,13 +1977,8 @@ class V89PortBuildPlayer(V89HumanTradePlayer):
             return toward or end or action
         if not _has_ore_wheat_production(state, self.color):
             return action
-        has_city = bool(state.buildings_by_color[self.color][CITY])
         city_plan = _city_plan(state, self.color)
         over = _discard_risky(state, self.color)
-        dev = next(
-            (a for a in playable_actions if a.action_type == ActionType.BUY_DEVELOPMENT_CARD),
-            None,
-        )
         settles = [a for a in playable_actions if a.action_type == ActionType.BUILD_SETTLEMENT]
         end = next((a for a in playable_actions if a.action_type == ActionType.END_TURN), None)
 

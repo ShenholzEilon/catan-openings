@@ -262,7 +262,7 @@ def normalize_progress(progress) -> dict:
 
 
 def normalize_endgame(endgame, seat_colors: list[str]) -> dict:
-    """Per-color end stats: knights, LA, LR, VP cards, total victory points."""
+    """Per-color end stats: knights, LA, LR, VP cards, total victory points, held dev cards."""
     if endgame is None:
         endgame = {}
     if not isinstance(endgame, dict):
@@ -275,12 +275,24 @@ def normalize_endgame(endgame, seat_colors: list[str]) -> dict:
         victory_points = int(raw.get("victory_points", 0) or 0)
         if knights < 0 or vp_cards < 0 or victory_points < 0:
             raise ValueError(f"{color}: stats cannot be negative")
+        # Held development cards at the end. Missing or flagged unknown stays unknown
+        # (old boards never recorded this).
+        unknown = bool(raw.get("dev_cards_unknown", "dev_cards" not in raw or raw.get("dev_cards") is None))
+        dev_cards = None
+        if not unknown:
+            dev_cards = int(raw.get("dev_cards", 0) or 0)
+            if dev_cards < 0:
+                raise ValueError(f"{color}: stats cannot be negative")
+            if vp_cards > dev_cards:
+                raise ValueError(f"{color}: VP cards ({vp_cards}) cannot exceed held dev cards ({dev_cards})")
         out[color] = {
             "knights": knights,
             "largest_army": bool(raw.get("largest_army", False)),
             "longest_road": bool(raw.get("longest_road", False)),
             "vp_cards": vp_cards,
             "victory_points": victory_points,
+            "dev_cards": dev_cards,
+            "dev_cards_unknown": unknown,
         }
     la = [c for c, s in out.items() if s["largest_army"]]
     lr = [c for c, s in out.items() if s["longest_road"]]

@@ -1,0 +1,53 @@
+---
+description: What to include when the user asks for "all data" on a sim/master profile
+alwaysApply: true
+---
+
+# Sim profile reports ("all data")
+
+When the user asks for all data / a full profile of how a seat played in sims, always include:
+
+- **Win rate** and winner split by color; end VP (ours + each opponent).
+- **Average game length in rounds** (table turns / 4), plus min/max.
+- **Discards**: discard rounds per game (one round = one 7 that forced us to discard), cards discarded per game, games with any discard, and which resources.
+- Build timing: expand settles and cities (node, how often, average round).
+- Top build sequences (first ~5 builds).
+- LR / LA holders (ours and opponents), road length.
+- Trades per game: domestic, 2:1, 3:1, 4:1. Roads built, robber moves.
+- Dev cards: bought per game, played (knight / YOP / mono / RB), VP cards held.
+- Split by wins vs losses.
+
+## Compare to the master game on the same clock
+
+Sim games and the real game differ in length (e.g. sims ~27 rounds vs master ~20).
+Always show master timings **scaled to sim length** (master round × sim_rounds / master_rounds),
+and the per-game fraction of the game (round / that game's rounds).
+
+Example: master C14 at round 6 in a 20-round game → ~8 rounds in a 27-round sim (30% of the game).
+
+## Profile scripts with process pools
+
+Call `simulate.seed_playout(g, seed)` on every game copy before playing it (same as the real
+sims). Otherwise every worker replays the same dice (winner counts all multiples of the worker
+count). Print distinct-games / N.
+
+Place all 8 recorded master openings (settlement + road, via `normalize_opening` +
+`apply_human_settlement`) before playing, so the tested seat starts from its exact two master
+picks. Do not let bots finish setup in a master-seat profile.
+
+## Build progress format
+
+When the user wants to see build progress of local sims, use one section per player:
+
+- Heading: color and its two opening settlements.
+- Summary line: win rate (end VP), game length in rounds, LR/LA %, domestic trades/game,
+  discarded cards/game, dev cards bought/game.
+- **Settlements built**: node, % of games (n/N), average round (% of that game's rounds),
+  with the master's build of that node beside it (scaled round + %) or "master never".
+- **Cities upgraded**: same format as settlements.
+- Top first build sequences.
+
+## Master chronology
+
+Use the saved **turn log** (`progress.turns`) for master build order. `build_order` is rebuilt
+from it on save/load; never trust a stale `build_order` over the turn log.
