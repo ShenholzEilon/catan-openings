@@ -25,6 +25,16 @@ and the per-game fraction of the game (round / that game's rounds).
 
 Example: master C14 at round 6 in a 20-round game → ~8 rounds in a 27-round sim (30% of the game).
 
+## Dice and bot strategies (local vs GitHub)
+
+- **Random dice everywhere by default.** Local tests use fresh random dice and dev-card decks,
+  like GitHub. Do not reuse a fixed seed list across local runs. For a local before/after
+  comparison, generate fresh random seeds once and use the same seeds for both versions.
+- **GitHub:** all four bots use the same approved strategy, including every fix approved so far.
+- **Local:** all four bots start with that approved strategy; only the tested seat gets the latest
+  fix being tested. The other three keep the approved strategy.
+- Once the user approves a locally tested fix, apply it to all four bots for GitHub runs.
+
 ## Profile scripts with process pools
 
 Call `simulate.seed_playout(g, seed)` on every game copy before playing it (same as the real

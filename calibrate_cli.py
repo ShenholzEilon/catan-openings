@@ -145,6 +145,15 @@ def main(argv: list[str] | None = None) -> int:
     )
     print(f"Writing to {out_path}")
 
+    from catan_openings import simulate
+
+    print(
+        f"Bot strategies: tested={simulate.PLAYER_CLS.__name__} "
+        f"({simulate.PLAYER_CLS.LABEL}), opponents={simulate.OPPONENT_CLS.__name__} "
+        f"({simulate.OPPONENT_CLS.LABEL})",
+        flush=True,
+    )
+
     try:
         result = run_calibration(
             tiles=entry["tiles"],

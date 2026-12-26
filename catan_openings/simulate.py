@@ -15,21 +15,19 @@ from catanatron.models.player import Color
 from catanatron.players.value import get_value_fn
 from catanatron.state_functions import player_key
 
-from .v89 import V89HumanTradePlayer, V89PortBuildPlayer
+from .v89 import V89TrialPlayer
 
 COLORS = (Color.RED, Color.BLUE, Color.WHITE, Color.ORANGE)
 CHUNK_SIZE = 4
 SETUP_EPSILON = 0.3  # how often an opponent's setup placement is its 2nd/3rd choice instead of its 1st
-# Orange: PortBuild (expand/city mods). Others: v89w + human trading only.
-PLAYER_CLS = V89PortBuildPlayer
-OPPONENT_CLS = V89HumanTradePlayer
+# All four bots use the same strategy by default, including on GitHub.
+PLAYER_CLS = V89TrialPlayer
+OPPONENT_CLS = V89TrialPlayer
 
 
 def player_for_color(color: Color):
-    """Default seating: Orange runs PLAYER_CLS, the rest OPPONENT_CLS (see ``assign_tested_seat``)."""
-    if color == Color.ORANGE:
-        return PLAYER_CLS(color)
-    return OPPONENT_CLS(color)
+    """Default seating: every color runs the same strategy."""
+    return PLAYER_CLS(color)
 
 
 def assign_tested_seat(game: Game, color: Color) -> None:

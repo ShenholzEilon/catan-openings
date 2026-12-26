@@ -17,6 +17,7 @@ import json
 import sys
 import types
 from collections import defaultdict
+from contextvars import ContextVar
 from pathlib import Path
 
 from catanatron.models.enums import Action, ActionPrompt, ActionType
@@ -857,6 +858,10 @@ def _node_port_resource(state, node: int):
     return False, None
 
 
+# Enabled only while the trial player makes a decision; approved bots keep the old rules.
+_trial_strategy = ContextVar("v89_trial_strategy", default=False)
+
+
 def _spot_value(state, color, node: int, demand=None, with_port: bool = True) -> float:
     """Plan-weighted value of building on ``node``: its pips plus any port gain.
 
@@ -877,16 +882,47 @@ def _spot_value(state, color, node: int, demand=None, with_port: bool = True) ->
     if with_port:
         on_port, port_res = _node_port_resource(state, node)
         if on_port:
+            tradeable = dict(supply)
+            if _trial_strategy.get():
+                # Include the new settlement's production. A port lasts for the rest of
+                # the game, so reserve production for the current plan and for both
+                # expansion and cities; only the surplus counts as tradeable.
+                for t in state.board.map.adjacent_tiles.get(node, []):
+                    if t.resource is not None and t.number:
+                        tradeable[str(t.resource)] += 6 - abs(7 - int(t.number))
+                overall = {
+                    r: demand[r] + _EXPAND_PLAN_DEMAND[r] + _CITY_PLAN_DEMAND[r]
+                    for r in _RES
+                }
+                total = sum(tradeable.values())
+                total_demand = sum(overall.values()) or 1
+                tradeable = {
+                    r: max(0.0, tradeable[r] - total * overall[r] / total_demand)
+                    for r in _RES
+                }
             for r in _RES:
                 new_rate = min(rates[r], 2 if port_res == r else 3 if port_res is None else 4)
-                value += supply[r] * scarcest * (1 / new_rate - 1 / rates[r])
+                value += tradeable[r] * scarcest * (1 / new_rate - 1 / rates[r])
     return value
 
 
 def _city_node_value(state, color, node: int) -> float:
     """How much upgrading ``node`` helps: its pips weighted by what our current plan spends."""
     demand = _CITY_PLAN_DEMAND if _city_plan(state, color) else _EXPAND_PLAN_DEMAND
-    return _spot_value(state, color, node, demand=demand, with_port=False)
+    value = _spot_value(state, color, node, demand=demand, with_port=False)
+    if _trial_strategy.get():
+        # A produced card can be used directly or traded. Taking only the larger of the
+        # two hides differences in direct usefulness whenever trading dominates, so add
+        # half of the smaller one. Applies to every resource under either plan.
+        supply = _supply_pips(state, color)
+        need = {r: demand[r] / (supply[r] + 1) for r in _RES}
+        scarcest = max(need.values())
+        for t in state.board.map.adjacent_tiles.get(node, []):
+            if t.resource is not None and t.number:
+                r = str(t.resource)
+                trade = scarcest / _best_trade_rate(state, color, r)
+                value += 0.5 * (6 - abs(7 - int(t.number))) * min(need[r], trade)
+    return value
 
 
 def _best_city_action(state, color, cities):
@@ -1463,6 +1499,26 @@ class V89HumanTradePlayer(V89Player):
             # us further from our nearest build, so accept even if the net/helpful test
             # would refuse. (City-fuel protection below can still veto it.)
             fair_swap = sum(int(x) for x in we_give) == 1 and sum(int(x) for x in we_get) == 1
+            if fair_swap and _trial_strategy.get():
+                # Auto-accept a 1:1 swap only when it brings us closer to a build.
+                # A city that is one card away remains worth completing under any plan.
+                from catanatron.models.enums import CITY, SETTLEMENT
+
+                state = game.state
+                after = [hand[i] - int(we_give[i]) + int(we_get[i]) for i in range(5)]
+                improves = _build_distance(state, self.color, after) < _build_distance(
+                    state, self.color, hand
+                )
+                bc = state.buildings_by_color[self.color]
+                completes_city = (
+                    bool(bc[SETTLEMENT])
+                    and len(bc[CITY]) < 4
+                    and _city_card_shortfall(state, self.color) == 1
+                    and after[_ORE_I] >= 3
+                    and after[_WHEAT_I] >= 2
+                )
+                if not improves and not completes_city:
+                    return None
             if not one_short_hit and not fair_swap and not _helpful_accept(game.state, self.color):
                 return None
 
@@ -2216,3 +2272,19 @@ class V89PortBuildPlayer(V89HumanTradePlayer):
             return end if end is not None else action
 
         return action
+
+
+class V89TrialPlayer(V89PortBuildPlayer):
+    """Local trial: ports valued by surplus production; auto-accept only useful 1:1 swaps.
+
+    Promote to every bot only after the user approves the local test.
+    """
+
+    LABEL = "v89w-trial-surplus-ports"
+
+    def decide(self, game, playable_actions):
+        token = _trial_strategy.set(True)
+        try:
+            return super().decide(game, playable_actions)
+        finally:
+            _trial_strategy.reset(token)

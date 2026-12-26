@@ -140,6 +140,16 @@ jobs:
           cp "$found" "$OUT_JSONL"
           echo "Resuming from $found ($(wc -l < "$OUT_JSONL") lines)"
 
+      - name: Verify shared bot strategy
+        run: |
+          python - <<'PY'
+          from catan_openings import simulate as sim
+          for color in sim.COLORS:
+              assert type(sim.player_for_color(color)) is sim.PLAYER_CLS
+          assert sim.PLAYER_CLS is sim.OPPONENT_CLS, "All four bots must use the same strategy"
+          print("All four bots:", sim.PLAYER_CLS.__name__, sim.PLAYER_CLS.LABEL)
+          PY
+
       - name: Run calibration
         run: |
           set -euo pipefail
