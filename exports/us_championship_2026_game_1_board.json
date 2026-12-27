@@ -1,0 +1,1072 @@
+{
+  "id": "US Championship 2026 game 1",
+  "note": "white + red",
+  "tiles": [
+    [
+      "ore",
+      12
+    ],
+    [
+      "wheat",
+      9
+    ],
+    [
+      "wheat",
+      11
+    ],
+    [
+      "wheat",
+      10
+    ],
+    [
+      "ore",
+      6
+    ],
+    [
+      "wood",
+      5
+    ],
+    [
+      "brick",
+      6
+    ],
+    [
+      "sheep",
+      3
+    ],
+    [
+      "sheep",
+      5
+    ],
+    [
+      "brick",
+      11
+    ],
+    [
+      "sheep",
+      4
+    ],
+    [
+      "wood",
+      3
+    ],
+    [
+      "ore",
+      8
+    ],
+    [
+      "sheep",
+      10
+    ],
+    [
+      "desert",
+      null
+    ],
+    [
+      "wood",
+      8
+    ],
+    [
+      "wheat",
+      4
+    ],
+    [
+      "wood",
+      2
+    ],
+    [
+      "brick",
+      9
+    ]
+  ],
+  "ports": [
+    {
+      "slot": 15,
+      "label": "3:1"
+    },
+    {
+      "slot": 25,
+      "label": "3:1"
+    },
+    {
+      "slot": 5,
+      "label": "3:1"
+    },
+    {
+      "slot": 29,
+      "label": "WHEAT"
+    },
+    {
+      "slot": 21,
+      "label": "WOOD"
+    },
+    {
+      "slot": 1,
+      "label": "ORE"
+    },
+    {
+      "slot": 9,
+      "label": "SHEEP"
+    },
+    {
+      "slot": 12,
+      "label": "3:1"
+    },
+    {
+      "slot": 19,
+      "label": "BRICK"
+    }
+  ],
+  "seats": [
+    "RED",
+    "BLUE",
+    "ORANGE",
+    "WHITE"
+  ],
+  "seat_colors": [
+    "RED",
+    "BLUE",
+    "ORANGE",
+    "WHITE"
+  ],
+  "opening": [
+    {
+      "pick": 1,
+      "settlement": 16,
+      "road": [
+        16,
+        21
+      ],
+      "color": "RED",
+      "seat": 1,
+      "player": "Player 1 (RED)"
+    },
+    {
+      "pick": 2,
+      "settlement": 15,
+      "road": [
+        14,
+        15
+      ],
+      "color": "BLUE",
+      "seat": 2,
+      "player": "Player 2 (BLUE)"
+    },
+    {
+      "pick": 3,
+      "settlement": 12,
+      "road": [
+        12,
+        13
+      ],
+      "color": "ORANGE",
+      "seat": 3,
+      "player": "Player 3 (ORANGE)"
+    },
+    {
+      "pick": 4,
+      "settlement": 23,
+      "road": [
+        23,
+        52
+      ],
+      "color": "WHITE",
+      "seat": 4,
+      "player": "Player 4 (WHITE)"
+    },
+    {
+      "pick": 5,
+      "settlement": 19,
+      "road": [
+        19,
+        21
+      ],
+      "color": "WHITE",
+      "seat": 4,
+      "player": "Player 4 (WHITE)"
+    },
+    {
+      "pick": 6,
+      "settlement": 0,
+      "road": [
+        0,
+        1
+      ],
+      "color": "ORANGE",
+      "seat": 3,
+      "player": "Player 3 (ORANGE)"
+    },
+    {
+      "pick": 7,
+      "settlement": 24,
+      "road": [
+        7,
+        24
+      ],
+      "color": "BLUE",
+      "seat": 2,
+      "player": "Player 2 (BLUE)"
+    },
+    {
+      "pick": 8,
+      "settlement": 10,
+      "road": [
+        10,
+        11
+      ],
+      "color": "RED",
+      "seat": 1,
+      "player": "Player 1 (RED)"
+    }
+  ],
+  "settlements": [
+    16,
+    15,
+    12,
+    23,
+    19,
+    0,
+    24,
+    10
+  ],
+  "progress": {
+    "buildings": [
+      {
+        "node": 16,
+        "color": "RED",
+        "kind": "city"
+      },
+      {
+        "node": 15,
+        "color": "BLUE",
+        "kind": "city"
+      },
+      {
+        "node": 12,
+        "color": "ORANGE",
+        "kind": "city"
+      },
+      {
+        "node": 23,
+        "color": "WHITE",
+        "kind": "settlement"
+      },
+      {
+        "node": 19,
+        "color": "WHITE",
+        "kind": "city"
+      },
+      {
+        "node": 0,
+        "color": "ORANGE",
+        "kind": "settlement"
+      },
+      {
+        "node": 24,
+        "color": "BLUE",
+        "kind": "settlement"
+      },
+      {
+        "node": 10,
+        "color": "RED",
+        "kind": "city"
+      },
+      {
+        "node": 43,
+        "color": "WHITE",
+        "kind": "settlement"
+      },
+      {
+        "node": 37,
+        "color": "BLUE",
+        "kind": "settlement"
+      },
+      {
+        "node": 34,
+        "color": "ORANGE",
+        "kind": "settlement"
+      },
+      {
+        "node": 32,
+        "color": "RED",
+        "kind": "settlement"
+      },
+      {
+        "node": 48,
+        "color": "WHITE",
+        "kind": "settlement"
+      },
+      {
+        "node": 8,
+        "color": "BLUE",
+        "kind": "settlement"
+      },
+      {
+        "node": 50,
+        "color": "WHITE",
+        "kind": "settlement"
+      },
+      {
+        "node": 40,
+        "color": "WHITE",
+        "kind": "settlement"
+      }
+    ],
+    "roads": [
+      {
+        "edge": [
+          16,
+          21
+        ],
+        "color": "RED"
+      },
+      {
+        "edge": [
+          14,
+          15
+        ],
+        "color": "BLUE"
+      },
+      {
+        "edge": [
+          12,
+          13
+        ],
+        "color": "ORANGE"
+      },
+      {
+        "edge": [
+          23,
+          52
+        ],
+        "color": "WHITE"
+      },
+      {
+        "edge": [
+          19,
+          21
+        ],
+        "color": "WHITE"
+      },
+      {
+        "edge": [
+          0,
+          1
+        ],
+        "color": "ORANGE"
+      },
+      {
+        "edge": [
+          7,
+          24
+        ],
+        "color": "BLUE"
+      },
+      {
+        "edge": [
+          10,
+          11
+        ],
+        "color": "RED"
+      },
+      {
+        "edge": [
+          11,
+          32
+        ],
+        "color": "RED"
+      },
+      {
+        "edge": [
+          14,
+          37
+        ],
+        "color": "BLUE"
+      },
+      {
+        "edge": [
+          21,
+          43
+        ],
+        "color": "WHITE"
+      },
+      {
+        "edge": [
+          13,
+          34
+        ],
+        "color": "ORANGE"
+      },
+      {
+        "edge": [
+          19,
+          46
+        ],
+        "color": "WHITE"
+      },
+      {
+        "edge": [
+          46,
+          48
+        ],
+        "color": "WHITE"
+      },
+      {
+        "edge": [
+          7,
+          8
+        ],
+        "color": "BLUE"
+      },
+      {
+        "edge": [
+          48,
+          49
+        ],
+        "color": "WHITE"
+      },
+      {
+        "edge": [
+          49,
+          50
+        ],
+        "color": "WHITE"
+      },
+      {
+        "edge": [
+          3,
+          12
+        ],
+        "color": "ORANGE"
+      },
+      {
+        "edge": [
+          2,
+          3
+        ],
+        "color": "ORANGE"
+      },
+      {
+        "edge": [
+          1,
+          2
+        ],
+        "color": "ORANGE"
+      },
+      {
+        "edge": [
+          0,
+          20
+        ],
+        "color": "ORANGE"
+      },
+      {
+        "edge": [
+          20,
+          22
+        ],
+        "color": "ORANGE"
+      },
+      {
+        "edge": [
+          22,
+          23
+        ],
+        "color": "ORANGE"
+      },
+      {
+        "edge": [
+          43,
+          44
+        ],
+        "color": "WHITE"
+      },
+      {
+        "edge": [
+          40,
+          44
+        ],
+        "color": "WHITE"
+      },
+      {
+        "edge": [
+          40,
+          42
+        ],
+        "color": "WHITE"
+      },
+      {
+        "edge": [
+          8,
+          27
+        ],
+        "color": "BLUE"
+      },
+      {
+        "edge": [
+          26,
+          27
+        ],
+        "color": "BLUE"
+      },
+      {
+        "edge": [
+          34,
+          35
+        ],
+        "color": "ORANGE"
+      },
+      {
+        "edge": [
+          35,
+          36
+        ],
+        "color": "ORANGE"
+      },
+      {
+        "edge": [
+          36,
+          37
+        ],
+        "color": "ORANGE"
+      },
+      {
+        "edge": [
+          51,
+          52
+        ],
+        "color": "WHITE"
+      },
+      {
+        "edge": [
+          50,
+          51
+        ],
+        "color": "WHITE"
+      },
+      {
+        "edge": [
+          31,
+          32
+        ],
+        "color": "RED"
+      },
+      {
+        "edge": [
+          30,
+          31
+        ],
+        "color": "RED"
+      }
+    ],
+    "build_order": [
+      {
+        "seq": 1,
+        "color": "RED",
+        "kind": "settlement",
+        "node": 16
+      },
+      {
+        "seq": 2,
+        "color": "BLUE",
+        "kind": "settlement",
+        "node": 15
+      },
+      {
+        "seq": 3,
+        "color": "ORANGE",
+        "kind": "settlement",
+        "node": 12
+      },
+      {
+        "seq": 4,
+        "color": "WHITE",
+        "kind": "settlement",
+        "node": 23
+      },
+      {
+        "seq": 5,
+        "color": "WHITE",
+        "kind": "settlement",
+        "node": 19
+      },
+      {
+        "seq": 6,
+        "color": "ORANGE",
+        "kind": "settlement",
+        "node": 0
+      },
+      {
+        "seq": 7,
+        "color": "BLUE",
+        "kind": "settlement",
+        "node": 24
+      },
+      {
+        "seq": 8,
+        "color": "RED",
+        "kind": "settlement",
+        "node": 10
+      },
+      {
+        "seq": 9,
+        "color": "WHITE",
+        "kind": "settlement",
+        "node": 43
+      },
+      {
+        "seq": 10,
+        "color": "BLUE",
+        "kind": "settlement",
+        "node": 37
+      },
+      {
+        "seq": 11,
+        "color": "ORANGE",
+        "kind": "settlement",
+        "node": 34
+      },
+      {
+        "seq": 12,
+        "color": "RED",
+        "kind": "settlement",
+        "node": 32
+      },
+      {
+        "seq": 13,
+        "color": "WHITE",
+        "kind": "settlement",
+        "node": 48
+      },
+      {
+        "seq": 14,
+        "color": "BLUE",
+        "kind": "city",
+        "node": 15
+      },
+      {
+        "seq": 15,
+        "color": "BLUE",
+        "kind": "settlement",
+        "node": 8
+      },
+      {
+        "seq": 16,
+        "color": "RED",
+        "kind": "city",
+        "node": 16
+      },
+      {
+        "seq": 17,
+        "color": "WHITE",
+        "kind": "settlement",
+        "node": 50
+      },
+      {
+        "seq": 18,
+        "color": "WHITE",
+        "kind": "city",
+        "node": 19
+      },
+      {
+        "seq": 19,
+        "color": "ORANGE",
+        "kind": "city",
+        "node": 12
+      },
+      {
+        "seq": 20,
+        "color": "WHITE",
+        "kind": "settlement",
+        "node": 40
+      },
+      {
+        "seq": 21,
+        "color": "RED",
+        "kind": "city",
+        "node": 10
+      }
+    ],
+    "turns": [
+      {
+        "turn": 1,
+        "builds": [
+          {
+            "kind": "road",
+            "edge": [
+              11,
+              32
+            ],
+            "color": "RED"
+          },
+          {
+            "kind": "road",
+            "edge": [
+              14,
+              37
+            ],
+            "color": "BLUE"
+          },
+          {
+            "kind": "road",
+            "edge": [
+              21,
+              43
+            ],
+            "color": "WHITE"
+          },
+          {
+            "kind": "settlement",
+            "node": 43,
+            "color": "WHITE"
+          },
+          {
+            "kind": "road",
+            "edge": [
+              13,
+              34
+            ],
+            "color": "ORANGE"
+          }
+        ]
+      },
+      {
+        "turn": 2,
+        "builds": [
+          {
+            "kind": "road",
+            "edge": [
+              19,
+              46
+            ],
+            "color": "WHITE"
+          },
+          {
+            "kind": "settlement",
+            "node": 37,
+            "color": "BLUE"
+          }
+        ]
+      },
+      {
+        "turn": 3,
+        "builds": [
+          {
+            "kind": "settlement",
+            "node": 34,
+            "color": "ORANGE"
+          },
+          {
+            "kind": "settlement",
+            "node": 32,
+            "color": "RED"
+          }
+        ]
+      },
+      {
+        "turn": 4,
+        "builds": [
+          {
+            "kind": "road",
+            "edge": [
+              46,
+              48
+            ],
+            "color": "WHITE"
+          },
+          {
+            "kind": "settlement",
+            "node": 48,
+            "color": "WHITE"
+          },
+          {
+            "kind": "road",
+            "edge": [
+              7,
+              8
+            ],
+            "color": "BLUE"
+          }
+        ]
+      },
+      {
+        "turn": 5,
+        "builds": [
+          {
+            "kind": "road",
+            "edge": [
+              48,
+              49
+            ],
+            "color": "WHITE"
+          },
+          {
+            "kind": "city",
+            "node": 15,
+            "color": "BLUE"
+          }
+        ]
+      },
+      {
+        "turn": 6,
+        "builds": [
+          {
+            "kind": "settlement",
+            "node": 8,
+            "color": "BLUE"
+          },
+          {
+            "kind": "city",
+            "node": 16,
+            "color": "RED"
+          }
+        ]
+      },
+      {
+        "turn": 7,
+        "builds": [
+          {
+            "kind": "road",
+            "edge": [
+              49,
+              50
+            ],
+            "color": "WHITE"
+          },
+          {
+            "kind": "settlement",
+            "node": 50,
+            "color": "WHITE"
+          },
+          {
+            "kind": "city",
+            "node": 19,
+            "color": "WHITE"
+          },
+          {
+            "kind": "city",
+            "node": 12,
+            "color": "ORANGE"
+          }
+        ]
+      },
+      {
+        "turn": 8,
+        "builds": [
+          {
+            "kind": "road",
+            "edge": [
+              3,
+              12
+            ],
+            "color": "ORANGE"
+          },
+          {
+            "kind": "road",
+            "edge": [
+              2,
+              3
+            ],
+            "color": "ORANGE"
+          },
+          {
+            "kind": "road",
+            "edge": [
+              1,
+              2
+            ],
+            "color": "ORANGE"
+          },
+          {
+            "kind": "road",
+            "edge": [
+              0,
+              20
+            ],
+            "color": "ORANGE"
+          }
+        ]
+      },
+      {
+        "turn": 9,
+        "builds": [
+          {
+            "kind": "road",
+            "edge": [
+              20,
+              22
+            ],
+            "color": "ORANGE"
+          },
+          {
+            "kind": "road",
+            "edge": [
+              22,
+              23
+            ],
+            "color": "ORANGE"
+          }
+        ]
+      },
+      {
+        "turn": 10,
+        "builds": [
+          {
+            "kind": "road",
+            "edge": [
+              43,
+              44
+            ],
+            "color": "WHITE"
+          },
+          {
+            "kind": "road",
+            "edge": [
+              40,
+              44
+            ],
+            "color": "WHITE"
+          },
+          {
+            "kind": "settlement",
+            "node": 40,
+            "color": "WHITE"
+          }
+        ]
+      },
+      {
+        "turn": 11,
+        "builds": [
+          {
+            "kind": "road",
+            "edge": [
+              40,
+              42
+            ],
+            "color": "WHITE"
+          },
+          {
+            "kind": "city",
+            "node": 10,
+            "color": "RED"
+          },
+          {
+            "kind": "road",
+            "edge": [
+              8,
+              27
+            ],
+            "color": "BLUE"
+          },
+          {
+            "kind": "road",
+            "edge": [
+              26,
+              27
+            ],
+            "color": "BLUE"
+          },
+          {
+            "kind": "road",
+            "edge": [
+              34,
+              35
+            ],
+            "color": "ORANGE"
+          },
+          {
+            "kind": "road",
+            "edge": [
+              35,
+              36
+            ],
+            "color": "ORANGE"
+          },
+          {
+            "kind": "road",
+            "edge": [
+              36,
+              37
+            ],
+            "color": "ORANGE"
+          }
+        ]
+      },
+      {
+        "turn": 12,
+        "builds": [
+          {
+            "kind": "road",
+            "edge": [
+              51,
+              52
+            ],
+            "color": "WHITE"
+          },
+          {
+            "kind": "road",
+            "edge": [
+              50,
+              51
+            ],
+            "color": "WHITE"
+          },
+          {
+            "kind": "road",
+            "edge": [
+              31,
+              32
+            ],
+            "color": "RED"
+          },
+          {
+            "kind": "road",
+            "edge": [
+              30,
+              31
+            ],
+            "color": "RED"
+          }
+        ]
+      }
+    ]
+  },
+  "endgame": {
+    "RED": {
+      "knights": 4,
+      "largest_army": true,
+      "longest_road": false,
+      "vp_cards": 1,
+      "victory_points": 8,
+      "dev_cards": 6,
+      "dev_cards_unknown": false
+    },
+    "BLUE": {
+      "knights": 3,
+      "largest_army": false,
+      "longest_road": false,
+      "vp_cards": 0,
+      "victory_points": 6,
+      "dev_cards": 3,
+      "dev_cards_unknown": false
+    },
+    "ORANGE": {
+      "knights": 4,
+      "largest_army": false,
+      "longest_road": false,
+      "vp_cards": 0,
+      "victory_points": 4,
+      "dev_cards": 4,
+      "dev_cards_unknown": false
+    },
+    "WHITE": {
+      "knights": 1,
+      "largest_army": false,
+      "longest_road": true,
+      "vp_cards": 1,
+      "victory_points": 10,
+      "dev_cards": 3,
+      "dev_cards_unknown": false
+    }
+  }
+}
