@@ -61,3 +61,23 @@ When the user wants to see build progress of local sims, use one section per pla
 
 Use the saved **turn log** (`progress.turns`) for master build order. `build_order` is rebuilt
 from it on save/load; never trust a stale `build_order` over the turn log.
+
+## GitHub regression boards and picks
+
+When running a regression check, rerun these previously tested picks (first and second picks
+of each tested player). Use the Calibrate workflow with random dice (`fixed_dice=false`),
+`round1=200`, `round2=800`, `checkpoint_every=500`, `workers=4`, `resume=false`, and the same
+strategy for all four bots. Run each board as a separate parallel workflow.
+
+| Board / case_id | board_json | sim_picks | Players and master nodes |
+|---|---|---|---|
+| World cup 2025 | `exports/world_cup_2025_board.json` | `1,3,6,8` | Orange: pick 1 = 14, pick 8 = 46; White: pick 3 = 3, pick 6 = 24 |
+| World cup 2026 game 1 | `exports/world_cup_2026_game_1_board.json` | `2,3,4,5,6,7` | Red: pick 2 = 20, pick 7 = 14; Blue: pick 3 = 12, pick 6 = 6; Orange: pick 4 = 9, pick 5 = 21 |
+| World cup 2026 game 2 | `exports/world_cup_2026_game_2_board.json` | `2,3,6,7` | Orange: pick 2 = 9, pick 7 = 19; White: pick 3 = 22, pick 6 = 14 |
+
+The 2025 picks 2, 4, 5 and 7 only have an old one-game record and are not part of the
+regression set. The 2025 GitHub case is `World cup 2025`; local master-seat profiles use the
+saved `World cup 2025 v2` board, which contains the turn log.
+
+Results are saved in `master_boards.jsonl`; add finished GitHub results there with a merged row.
+When a new board or additional picks are tested on GitHub, update this table.

@@ -2,6 +2,11 @@
 
 Same headless run as Colab (`calibrate_cli.py`), but the job keeps going without a browser tab. Checkpoints land in the **calibrate-out** artifact (`calibrate_out.jsonl`).
 
+## Regression boards and picks
+
+The list of previously tested boards and picks is in `.cursor/rules/sim-profile-report.mdc`,
+under **GitHub regression boards and picks**.
+
 ## Defaults
 
 | Setting | Value |

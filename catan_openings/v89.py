@@ -2288,3 +2288,164 @@ class V89TrialPlayer(V89PortBuildPlayer):
             return super().decide(game, playable_actions)
         finally:
             _trial_strategy.reset(token)
+
+
+def _setup_node_value(state, color, node: int) -> float:
+    """Combined setup value: production, complementarity for both plans, new resources, port."""
+    import math
+
+    supply = _supply_pips(state, color)
+    add = {r: 0 for r in _RES}
+    for t in state.board.map.adjacent_tiles.get(node, []):
+        if t.resource is not None and t.number:
+            add[str(t.resource)] += 6 - abs(7 - int(t.number))
+    plans = (_EXPAND_PLAN_DEMAND, _CITY_PLAN_DEMAND)
+    demand = {
+        r: sum(5 * p[r] / sum(p.values()) for p in plans) / len(plans)
+        for r in _RES
+    }
+    total = sum(add.values())
+    complement = sum(
+        demand[r] * 4 * (
+            math.log1p((supply[r] + add[r]) / 4) - math.log1p(supply[r] / 4)
+        )
+        for r in _RES
+    )
+    # A bounded bonus for each new resource, smaller when that resource is weak.
+    missing = sum(
+        demand[r] * min(add[r], 3) / 3
+        for r in _RES if supply[r] == 0 and add[r] > 0
+    )
+    port = 0.0
+    on_port, port_res = _node_port_resource(state, node)
+    if on_port:
+        combined = {r: supply[r] + add[r] for r in _RES}
+        all_pips = sum(combined.values())
+        for r in _RES:
+            old = _best_trade_rate(state, color, r)
+            new = min(old, 2 if port_res == r else 3 if port_res is None else 4)
+            surplus = max(0.0, combined[r] - all_pips * demand[r] / 5)
+            port += surplus * (1 / new - 1 / old)
+    return 0.5 * total + 0.5 * complement + missing + port
+
+
+class V89SetupTrialPlayer(V89TrialPlayer):
+    """Local trial: combined scoring for initial settlements; midgame play is unchanged."""
+
+    LABEL = "v89w-trial-combined-setup"
+
+    def decide(self, game, playable_actions):
+        if game.state.is_initial_build_phase:
+            settles = [a for a in playable_actions if a.action_type == ActionType.BUILD_SETTLEMENT]
+            if settles:
+                return max(
+                    settles,
+                    key=lambda a: (
+                        _setup_node_value(game.state, self.color, int(a.value)),
+                        -int(a.value),
+                    ),
+                )
+        return super().decide(game, playable_actions)
+
+
+def _nearby_port_distances(state, color, node: int, max_roads: int = 2) -> dict[int, int]:
+    """Available ports within a few new roads of our network or the candidate node."""
+    import heapq
+    from catanatron.models.board import STATIC_GRAPH
+    from catanatron.models.enums import CITY, SETTLEMENT
+
+    board = state.board
+    land = board.map.land_nodes
+    starts = {int(node)}
+    starts.update(int(n) for n in board.buildings if board.buildings[n][0] == color)
+    for (a, b), owner in board.roads.items():
+        if owner == color:
+            starts.update((int(a), int(b)))
+
+    dist = {n: 0 for n in starts}
+    heap = [(0, n) for n in starts]
+    heapq.heapify(heap)
+    while heap:
+        d, n = heapq.heappop(heap)
+        if d != dist.get(n):
+            continue
+        occupant = board.buildings.get(n)
+        if occupant is not None and occupant[0] != color:
+            continue
+        for nb in STATIC_GRAPH.neighbors(n):
+            if nb not in land:
+                continue
+            owner = board.roads.get((n, nb), board.roads.get((nb, n)))
+            if owner is not None and owner != color:
+                continue
+            other = board.buildings.get(nb)
+            if other is not None and other[0] != color:
+                continue
+            nd = d + (0 if owner == color else 1)
+            if nd <= max_roads and nd < dist.get(nb, max_roads + 1):
+                dist[nb] = nd
+                heapq.heappush(heap, (nd, nb))
+
+    out = {}
+    for nodes in board.map.port_nodes.values():
+        for p in nodes:
+            p = int(p)
+            if p == int(node) or p not in dist:
+                continue
+            if p not in board.board_buildable_ids:
+                continue
+            if p in STATIC_GRAPH.neighbors(int(node)):
+                continue
+            out[p] = dist[p]
+    return out
+
+
+def _setup_nearby_port_bonus(state, color, node: int) -> float:
+    """Small bonus for surplus production that a nearby available port could trade."""
+    supply = _supply_pips(state, color)
+    combined = dict(supply)
+    for t in state.board.map.adjacent_tiles.get(node, []):
+        if t.resource is not None and t.number:
+            combined[str(t.resource)] += 6 - abs(7 - int(t.number))
+    plans = (_EXPAND_PLAN_DEMAND, _CITY_PLAN_DEMAND)
+    demand = {
+        r: sum(5 * p[r] / sum(p.values()) for p in plans) / len(plans)
+        for r in _RES
+    }
+    total = sum(combined.values())
+    on_port, own_port = _node_port_resource(state, node)
+    best = 0.0
+    for p, d in _nearby_port_distances(state, color, node).items():
+        _, port_res = _node_port_resource(state, p)
+        value = 0.0
+        for r in _RES:
+            rate = _best_trade_rate(state, color, r)
+            if on_port:
+                rate = min(rate, 2 if own_port == r else 3 if own_port is None else 4)
+            new = min(rate, 2 if port_res == r else 3 if port_res is None else 4)
+            surplus = max(0.0, combined[r] - total * demand[r] / 5)
+            value += surplus * (1 / new - 1 / rate)
+        # A future port still needs a settlement and possibly roads.
+        best = max(best, value * 2 / (max(d, 1) + 1))
+    return best
+
+
+class V89NearbyPortTrialPlayer(V89SetupTrialPlayer):
+    """Local trial: setup scoring also considers nearby available ports."""
+
+    LABEL = "v89w-trial-nearby-ports"
+
+    def decide(self, game, playable_actions):
+        if game.state.is_initial_build_phase:
+            settles = [a for a in playable_actions if a.action_type == ActionType.BUILD_SETTLEMENT]
+            if settles:
+                return max(
+                    settles,
+                    key=lambda a: (
+                        _setup_node_value(game.state, self.color, int(a.value))
+                        + _setup_nearby_port_bonus(game.state, self.color, int(a.value)),
+                        -int(a.value),
+                    ),
+                )
+        return super().decide(game, playable_actions)
+
