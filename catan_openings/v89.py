@@ -251,14 +251,66 @@ def _node_has_port(state, node: int) -> bool:
     return False
 
 
+def _node_resource_pips(state, node: int, resource: str) -> int:
+    total = 0
+    for t in state.board.map.adjacent_tiles.get(node, []):
+        if t.resource is not None and t.number and str(t.resource) == resource:
+            total += 6 - abs(7 - int(t.number))
+    return total
+
+
+def _useful_missing_count(state, color, node: int) -> int:
+    """Missing resources this spot produces in a useful amount (at least 3 pips)."""
+    missing = _missing_resources(state, color)
+    if not _trial_expand.get():
+        return len(_node_resource_names(state, node) & missing)
+    return sum(
+        1 for r in missing if _node_resource_pips(state, node, r) >= _USEFUL_MISSING_PIPS
+    )
+
+
+def _city_fuel_opening(state, color) -> bool:
+    """Opening already leans on ore and wheat, so the first expansion should feed cities."""
+    supply = _supply_pips(state, color)
+    if supply["ORE"] <= 0 or supply["WHEAT"] <= 0:
+        return False
+    city = supply["ORE"] + supply["WHEAT"]
+    other = supply["WOOD"] + supply["BRICK"] + supply["SHEEP"]
+    return city >= other
+
+
+def _city_fuel_pips(state, node: int) -> int:
+    return _node_resource_pips(state, node, "ORE") + _node_resource_pips(state, node, "WHEAT")
+
+
+def _expand_spot_allowed(state, color, node: int) -> bool:
+    """Whether this spot may be the first expansion under the active rules."""
+    missing = _missing_resources(state, color)
+    if not missing:
+        return True
+    if _useful_missing_count(state, color, node) > 0 or _node_has_port(state, node):
+        return True
+    return bool(
+        _trial_expand.get()
+        and _city_fuel_opening(state, color)
+        and _city_fuel_pips(state, node) > 0
+    )
+
+
 def _expand_node_score(state, color, node: int, demand=None) -> tuple[int, float]:
     """Rank an expansion vertex: missing resources first, then its plan-weighted value.
 
     The value (``_spot_value``) weighs pips and any port by what our plan spends.
+    The local expansion trial counts a missing resource only at 3+ pips, and a
+    city-fuel opening ranks ore/wheat production ahead of a thin missing resource.
     """
-    missing = _missing_resources(state, color)
+    if _trial_expand.get() and _city_fuel_opening(state, color):
+        return (
+            _city_fuel_pips(state, node),
+            _spot_value(state, color, node, demand=_CITY_PLAN_DEMAND),
+        )
     return (
-        len(_node_resource_names(state, node) & missing),
+        _useful_missing_count(state, color, node),
         _spot_value(state, color, node, demand=demand),
     )
 
@@ -297,7 +349,7 @@ def _expand_target_qualifies(state, color, node: int, demand=None) -> bool:
 
     missing = _missing_resources(state, color)
     if missing:
-        return bool(_node_resource_names(state, node) & missing) or _node_has_port(state, node)
+        return _expand_spot_allowed(state, color, node)
     if _node_has_port(state, node):
         return True
     owned = list(state.buildings_by_color[color][SETTLEMENT]) + list(
@@ -339,7 +391,7 @@ def _best_expand_settle(state, color, playable_actions):
     for a in settles:
         node = int(a.value)
         score = _expand_node_score(state, color, node, demand)
-        if missing and score[0] < 1 and not _node_has_port(state, node):
+        if missing and not _expand_spot_allowed(state, color, node):
             continue
         scored.append((score, node, a))
     if not scored:
@@ -375,7 +427,7 @@ def _road_expand_score(state, color, edge) -> float:
         if demand is None:
             demand = _plan_demand(state, color)
         miss, value = _expand_node_score(state, color, node, demand)
-        if missing and miss < 1 and not _node_has_port(state, node):
+        if missing and not _expand_spot_allowed(state, color, node):
             return 0
         return miss * 1000 + value * 10 + 1
 
@@ -385,7 +437,9 @@ def _road_expand_score(state, color, edge) -> float:
         return s + 10000 if s > 0 else s
 
     def _via(node: int, came_from: int) -> float:
+        near = _spot(node)
         best = _spot1(node)
+        far_port = 0.0
         if board.get_node_color(node) not in (None, color):
             return best
         for nb in STATIC_GRAPH.neighbors(node):
@@ -396,6 +450,15 @@ def _road_expand_score(state, color, edge) -> float:
             s = _spot(nb)
             if s > 0:
                 best = max(best, s)
+                if _node_has_port(state, nb):
+                    far_port = max(far_port, s)
+        # A clearly better port one road farther may beat a weak one-road spot.
+        if (
+            _trial_expand.get()
+            and far_port > 0
+            and far_port >= near + _FAR_PORT_MARGIN * 10
+        ):
+            return far_port
         return best
 
     a, b = int(edge[0]), int(edge[1])
@@ -404,6 +467,78 @@ def _road_expand_score(state, color, edge) -> float:
     if b in network and a not in network:
         return _via(a, b)
     return max(_spot1(a), _spot1(b))
+
+
+def _trial_far_port_road(state, color, roads):
+    """Road toward a two-road port that clearly beats the best one-road spot."""
+    from catanatron.models.board import STATIC_GRAPH
+    from catanatron.models.enums import CITY, SETTLEMENT
+
+    if not _trial_expand.get() or not roads:
+        return None
+    demand = _plan_demand(state, color)
+    missing = _missing_resources(state, color)
+    buildable = set(state.board.board_buildable_ids)
+    network = _road_network_nodes(state, color) | set(
+        state.buildings_by_color[color][SETTLEMENT]
+    ) | set(state.buildings_by_color[color][CITY])
+
+    def spot_score(node: int) -> float:
+        if node not in buildable:
+            return 0.0
+        if missing and not _expand_spot_allowed(state, color, node):
+            return 0.0
+        miss, value = _expand_node_score(state, color, node, demand)
+        return miss * 1000 + value * 10 + 1
+
+    one_best = 0.0
+    one_best_port = None
+    far_ports = []
+    land = set(state.board.map.land_nodes)
+    adjacent = set()
+    for n in network:
+        for nb in STATIC_GRAPH.neighbors(n):
+            nb = int(nb)
+            if nb not in land:
+                continue
+            adjacent.add(nb)
+            score = spot_score(nb)
+            if score > one_best:
+                one_best = score
+                one_best_port = nb if _node_has_port(state, nb) else None
+            if state.board.get_edge_color((n, nb)) not in (None, color):
+                continue
+            if state.board.get_node_color(nb) not in (None, color):
+                continue
+            for far in STATIC_GRAPH.neighbors(nb):
+                far = int(far)
+                # A node already one road away is not a farther port.
+                if far in network or far in adjacent or far not in land or far not in buildable:
+                    continue
+                if not _node_has_port(state, far):
+                    continue
+                far_ports.append((spot_score(far), far, nb))
+    if not far_ports:
+        return None
+    # Keep a nearby commodity port. The farther port is for when the close port is weak.
+    if one_best_port is not None:
+        _, close_res = _node_port_resource(state, one_best_port)
+        if close_res is not None:
+            return None
+    far_ports.sort(key=lambda t: (-t[0], t[1]))
+    far_score, port, via = far_ports[0]
+    _, far_res = _node_port_resource(state, port)
+    if far_res is None:
+        return None
+    if far_score < one_best + _FAR_PORT_MARGIN * 10:
+        return None
+    # First step toward that port: a legal road onto the via node, or onto the port.
+    for a in roads:
+        edge = {int(a.value[0]), int(a.value[1])}
+        if port in edge or via in edge:
+            if edge & network:
+                return a
+    return None
 
 
 def _best_road_toward_expand(state, color, playable_actions):
@@ -417,6 +552,9 @@ def _best_road_toward_expand(state, color, playable_actions):
     roads = [a for a in playable_actions if a.action_type == ActionType.BUILD_ROAD]
     if not roads:
         return None
+    far = _trial_far_port_road(state, color, roads)
+    if far is not None:
+        return far
     scored = [
         (_road_expand_score(state, color, a.value), tuple(sorted(a.value)), a)
         for a in roads
@@ -434,6 +572,10 @@ def _prefer_road_toward_expand(state, color, playable_actions, action):
     best = _best_road_toward_expand(state, color, playable_actions)
     if best is None:
         return action
+    if _trial_expand.get() and _trial_far_port_road(
+        state, color, [a for a in playable_actions if a.action_type == ActionType.BUILD_ROAD]
+    ) is not None:
+        return best
     chosen = _road_expand_score(state, color, action.value)
     best_score = _road_expand_score(state, color, best.value)
     if chosen >= best_score:
@@ -860,6 +1002,10 @@ def _node_port_resource(state, node: int):
 
 # Enabled only while the trial player makes a decision; approved bots keep the old rules.
 _trial_strategy = ContextVar("v89_trial_strategy", default=False)
+# Local expansion trial: useful missing production, city-fuel openings, farther ports.
+_trial_expand = ContextVar("v89_trial_expand", default=False)
+_USEFUL_MISSING_PIPS = 3
+_FAR_PORT_MARGIN = 1.0
 
 
 def _spot_value(state, color, node: int, demand=None, with_port: bool = True) -> float:
@@ -1947,9 +2093,8 @@ class V89PortBuildPlayer(V89HumanTradePlayer):
             _in_expand_first(game.state, self.color)
             and action.action_type == ActionType.BUILD_SETTLEMENT
             and _missing_resources(game.state, self.color)
-            and not (
-                _node_resource_names(game.state, int(action.value))
-                & _missing_resources(game.state, self.color)
+            and not _expand_spot_allowed(
+                game.state, self.color, int(action.value)
             )
         ):
             toward = _best_road_toward_expand(
@@ -2290,162 +2435,15 @@ class V89TrialPlayer(V89PortBuildPlayer):
             _trial_strategy.reset(token)
 
 
-def _setup_node_value(state, color, node: int) -> float:
-    """Combined setup value: production, complementarity for both plans, new resources, port."""
-    import math
+class V89ExpandTrialPlayer(V89TrialPlayer):
+    """Local trial: useful missing production, city-fuel first expands, farther ports."""
 
-    supply = _supply_pips(state, color)
-    add = {r: 0 for r in _RES}
-    for t in state.board.map.adjacent_tiles.get(node, []):
-        if t.resource is not None and t.number:
-            add[str(t.resource)] += 6 - abs(7 - int(t.number))
-    plans = (_EXPAND_PLAN_DEMAND, _CITY_PLAN_DEMAND)
-    demand = {
-        r: sum(5 * p[r] / sum(p.values()) for p in plans) / len(plans)
-        for r in _RES
-    }
-    total = sum(add.values())
-    complement = sum(
-        demand[r] * 4 * (
-            math.log1p((supply[r] + add[r]) / 4) - math.log1p(supply[r] / 4)
-        )
-        for r in _RES
-    )
-    # A bounded bonus for each new resource, smaller when that resource is weak.
-    missing = sum(
-        demand[r] * min(add[r], 3) / 3
-        for r in _RES if supply[r] == 0 and add[r] > 0
-    )
-    port = 0.0
-    on_port, port_res = _node_port_resource(state, node)
-    if on_port:
-        combined = {r: supply[r] + add[r] for r in _RES}
-        all_pips = sum(combined.values())
-        for r in _RES:
-            old = _best_trade_rate(state, color, r)
-            new = min(old, 2 if port_res == r else 3 if port_res is None else 4)
-            surplus = max(0.0, combined[r] - all_pips * demand[r] / 5)
-            port += surplus * (1 / new - 1 / old)
-    return 0.5 * total + 0.5 * complement + missing + port
-
-
-class V89SetupTrialPlayer(V89TrialPlayer):
-    """Local trial: combined scoring for initial settlements; midgame play is unchanged."""
-
-    LABEL = "v89w-trial-combined-setup"
+    LABEL = "v89w-trial-expand"
 
     def decide(self, game, playable_actions):
-        if game.state.is_initial_build_phase:
-            settles = [a for a in playable_actions if a.action_type == ActionType.BUILD_SETTLEMENT]
-            if settles:
-                return max(
-                    settles,
-                    key=lambda a: (
-                        _setup_node_value(game.state, self.color, int(a.value)),
-                        -int(a.value),
-                    ),
-                )
-        return super().decide(game, playable_actions)
-
-
-def _nearby_port_distances(state, color, node: int, max_roads: int = 2) -> dict[int, int]:
-    """Available ports within a few new roads of our network or the candidate node."""
-    import heapq
-    from catanatron.models.board import STATIC_GRAPH
-    from catanatron.models.enums import CITY, SETTLEMENT
-
-    board = state.board
-    land = board.map.land_nodes
-    starts = {int(node)}
-    starts.update(int(n) for n in board.buildings if board.buildings[n][0] == color)
-    for (a, b), owner in board.roads.items():
-        if owner == color:
-            starts.update((int(a), int(b)))
-
-    dist = {n: 0 for n in starts}
-    heap = [(0, n) for n in starts]
-    heapq.heapify(heap)
-    while heap:
-        d, n = heapq.heappop(heap)
-        if d != dist.get(n):
-            continue
-        occupant = board.buildings.get(n)
-        if occupant is not None and occupant[0] != color:
-            continue
-        for nb in STATIC_GRAPH.neighbors(n):
-            if nb not in land:
-                continue
-            owner = board.roads.get((n, nb), board.roads.get((nb, n)))
-            if owner is not None and owner != color:
-                continue
-            other = board.buildings.get(nb)
-            if other is not None and other[0] != color:
-                continue
-            nd = d + (0 if owner == color else 1)
-            if nd <= max_roads and nd < dist.get(nb, max_roads + 1):
-                dist[nb] = nd
-                heapq.heappush(heap, (nd, nb))
-
-    out = {}
-    for nodes in board.map.port_nodes.values():
-        for p in nodes:
-            p = int(p)
-            if p == int(node) or p not in dist:
-                continue
-            if p not in board.board_buildable_ids:
-                continue
-            if p in STATIC_GRAPH.neighbors(int(node)):
-                continue
-            out[p] = dist[p]
-    return out
-
-
-def _setup_nearby_port_bonus(state, color, node: int) -> float:
-    """Small bonus for surplus production that a nearby available port could trade."""
-    supply = _supply_pips(state, color)
-    combined = dict(supply)
-    for t in state.board.map.adjacent_tiles.get(node, []):
-        if t.resource is not None and t.number:
-            combined[str(t.resource)] += 6 - abs(7 - int(t.number))
-    plans = (_EXPAND_PLAN_DEMAND, _CITY_PLAN_DEMAND)
-    demand = {
-        r: sum(5 * p[r] / sum(p.values()) for p in plans) / len(plans)
-        for r in _RES
-    }
-    total = sum(combined.values())
-    on_port, own_port = _node_port_resource(state, node)
-    best = 0.0
-    for p, d in _nearby_port_distances(state, color, node).items():
-        _, port_res = _node_port_resource(state, p)
-        value = 0.0
-        for r in _RES:
-            rate = _best_trade_rate(state, color, r)
-            if on_port:
-                rate = min(rate, 2 if own_port == r else 3 if own_port is None else 4)
-            new = min(rate, 2 if port_res == r else 3 if port_res is None else 4)
-            surplus = max(0.0, combined[r] - total * demand[r] / 5)
-            value += surplus * (1 / new - 1 / rate)
-        # A future port still needs a settlement and possibly roads.
-        best = max(best, value * 2 / (max(d, 1) + 1))
-    return best
-
-
-class V89NearbyPortTrialPlayer(V89SetupTrialPlayer):
-    """Local trial: setup scoring also considers nearby available ports."""
-
-    LABEL = "v89w-trial-nearby-ports"
-
-    def decide(self, game, playable_actions):
-        if game.state.is_initial_build_phase:
-            settles = [a for a in playable_actions if a.action_type == ActionType.BUILD_SETTLEMENT]
-            if settles:
-                return max(
-                    settles,
-                    key=lambda a: (
-                        _setup_node_value(game.state, self.color, int(a.value))
-                        + _setup_nearby_port_bonus(game.state, self.color, int(a.value)),
-                        -int(a.value),
-                    ),
-                )
-        return super().decide(game, playable_actions)
+        token = _trial_expand.set(True)
+        try:
+            return super().decide(game, playable_actions)
+        finally:
+            _trial_expand.reset(token)
 
