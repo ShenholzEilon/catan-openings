@@ -15,14 +15,14 @@ from catanatron.models.player import Color
 from catanatron.players.value import get_value_fn
 from catanatron.state_functions import player_key
 
-from .v89 import V89ExpandTrialPlayer
+from .v89 import V89TrialPlayer
 
 COLORS = (Color.RED, Color.BLUE, Color.WHITE, Color.ORANGE)
 CHUNK_SIZE = 4
 SETUP_EPSILON = 0.3  # how often an opponent's setup placement is its 2nd/3rd choice instead of its 1st
 # All four bots use the same strategy by default, including on GitHub.
-PLAYER_CLS = V89ExpandTrialPlayer
-OPPONENT_CLS = V89ExpandTrialPlayer
+PLAYER_CLS = V89TrialPlayer
+OPPONENT_CLS = V89TrialPlayer
 
 
 def player_for_color(color: Color):
