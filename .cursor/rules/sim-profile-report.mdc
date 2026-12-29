@@ -45,6 +45,19 @@ Place all 8 recorded master openings (settlement + road, via `normalize_opening`
 `apply_human_settlement`) before playing, so the tested seat starts from its exact two master
 picks. Do not let bots finish setup in a master-seat profile.
 
+## Local second-settlement check
+
+To investigate first picks locally, check only which second opening settlement the bot chooses.
+Do not play out full games from bot-chosen setups. Use `_setup_choice_check.py`
+(`--case`, `--n`, `--bot` for a trial on the tested seat). Report both views:
+
+- Master position: every earlier master pick is placed; compare the bot's second settlement
+  and road with the master's.
+- From the first pick: opponents fill in as on GitHub; report how often the master's second
+  node is still open, how often the bot takes it, and the bot's most common choices with pips.
+
+Play full local games only from all 8 master openings, using the build progress format.
+
 ## Build progress format
 
 When the user wants to see build progress of local sims, use one section per player:
