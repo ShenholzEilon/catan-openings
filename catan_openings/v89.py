@@ -2457,11 +2457,12 @@ class V89PortBuildPlayer(V89HumanTradePlayer):
 
 
 class V89TrialPlayer(V89PortBuildPlayer):
-    """Shared strategy: surplus ports, useful 1:1 swaps, and post-setup city/port expansion.
+    """Shared strategy: surplus ports, useful 1:1 swaps, post-setup city/port expansion,
+    and a second opening settlement scored as a pair with the first.
 
     After setup, city players score their first expansion with one combined value, and a
-    surplus 2:1 port one road farther can win after paying a road cost. Opening choices
-    use the previous rules.
+    surplus 2:1 port one road farther can win after paying a road cost. The first opening
+    settlement and both opening roads still use the previous rules.
     """
 
     LABEL = "v89w-trial-city-port"
@@ -2471,10 +2472,81 @@ class V89TrialPlayer(V89PortBuildPlayer):
         token = _trial_strategy.set(True)
         expand = _expand_rules.set(frozenset() if game.state.is_initial_build_phase else self.RULES)
         try:
+            if game.state.is_initial_build_phase and _num_buildings(game.state, self.color) == 1:
+                settles = [a for a in playable_actions if a.action_type == ActionType.BUILD_SETTLEMENT]
+                if settles:
+                    return _best_opening_second(game.state, self.color, settles)
             return super().decide(game, playable_actions)
         finally:
             _expand_rules.reset(expand)
             _trial_strategy.reset(token)
+
+
+# Second opening settlement. The first settlement still uses the previous rule.
+# A pair is scored by production, then by whether it can build settlements, then by a
+# 2:1 port that matches what the pair actually produces. No board or node is named.
+_OPEN_HOLE = 2  # pips lost for each of wood, brick, sheep, wheat the pair does not produce
+_OPEN_PORT = 3  # value of a 2:1 port when the pair has a real supply of that resource
+_OPEN_PORT_PIPS = 5  # pair pips of the port resource before the port counts
+_OPEN_PORT_SPOT = 6  # the port settlement itself must be a normal production spot
+_OPEN_SETTLE_RES = ("WOOD", "BRICK", "SHEEP", "WHEAT")
+
+
+def _opening_pair_pips(state, nodes) -> dict:
+    pips = {r: 0 for r in _RES}
+    for node in nodes:
+        for t in state.board.map.adjacent_tiles.get(node, []):
+            if t.resource is not None and t.number:
+                pips[str(t.resource)] += 6 - abs(7 - int(t.number))
+    return pips
+
+
+def _opening_second_key(state, color, node: int) -> tuple:
+    """Rank a second opening settlement by the pair it forms with the first."""
+    from catanatron.models.enums import SETTLEMENT
+
+    owned = list(state.buildings_by_color[color][SETTLEMENT])
+    pair = _opening_pair_pips(state, owned + [node])
+    added = sum(_opening_pair_pips(state, [node]).values())
+    score = float(sum(pair.values()))
+    score -= _OPEN_HOLE * sum(pair[r] == 0 for r in _OPEN_SETTLE_RES)
+    on_port, port_res = _node_port_resource(state, node)
+    if (
+        on_port
+        and port_res
+        and pair[port_res] >= _OPEN_PORT_PIPS
+        and added >= _OPEN_PORT_SPOT
+    ):
+        score += _OPEN_PORT
+    # City fuel breaks a tie only. It does not outweigh production or a missing resource.
+    city = min(pair["ORE"], pair["WHEAT"])
+    return (score, sum(pair.values()), city, added, -node)
+
+
+def _best_opening_second(state, color, settles):
+    return max(settles, key=lambda a: _opening_second_key(state, color, int(a.value)))
+
+
+class V89OpeningTrialPlayer(V89TrialPlayer):
+    """Local trial: second opening settlement scored as a pair with the first.
+
+    The first settlement and both opening roads still use the previous rules.
+    """
+
+    LABEL = "v89w-trial-opening"
+
+    def decide(self, game, playable_actions):
+        if game.state.is_initial_build_phase and _num_buildings(game.state, self.color) == 1:
+            settles = [a for a in playable_actions if a.action_type == ActionType.BUILD_SETTLEMENT]
+            if settles:
+                token = _trial_strategy.set(True)
+                expand = _expand_rules.set(frozenset())
+                try:
+                    return _best_opening_second(game.state, self.color, settles)
+                finally:
+                    _expand_rules.reset(expand)
+                    _trial_strategy.reset(token)
+        return super().decide(game, playable_actions)
 
 
 class V89ExpandTrialPlayer(V89TrialPlayer):
