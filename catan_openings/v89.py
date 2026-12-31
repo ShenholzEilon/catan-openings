@@ -2458,7 +2458,8 @@ class V89PortBuildPlayer(V89HumanTradePlayer):
 
 class V89TrialPlayer(V89PortBuildPlayer):
     """Shared strategy: surplus ports, useful 1:1 swaps, post-setup city/port expansion,
-    and a second opening settlement scored as a pair with the first.
+    and a second opening settlement scored as a pair with the first. A hex both
+    settlements touch counts once, and a missing resource includes ore.
 
     After setup, city players score their first expansion with one combined value, and a
     surplus 2:1 port one road farther can win after paying a road cost. The first opening
@@ -2483,20 +2484,24 @@ class V89TrialPlayer(V89PortBuildPlayer):
 
 
 # Second opening settlement. The first settlement still uses the previous rule.
-# A pair is scored by production, then by whether it can build settlements, then by a
-# 2:1 port that matches what the pair actually produces. No board or node is named.
-_OPEN_HOLE = 2  # pips lost for each of wood, brick, sheep, wheat the pair does not produce
+# A pair is scored by production (a shared hex once), then by whether it can build
+# settlements and cities, then by a 2:1 port that matches what the pair actually
+# produces. No board or node is named.
+_OPEN_HOLE = 2  # pips lost for each of the five resources the pair does not produce
 _OPEN_PORT = 3  # value of a 2:1 port when the pair has a real supply of that resource
 _OPEN_PORT_PIPS = 5  # pair pips of the port resource before the port counts
 _OPEN_PORT_SPOT = 6  # the port settlement itself must be a normal production spot
-_OPEN_SETTLE_RES = ("WOOD", "BRICK", "SHEEP", "WHEAT")
+_OPEN_SETTLE_RES = ("WOOD", "BRICK", "SHEEP", "WHEAT", "ORE")
 
 
 def _opening_pair_pips(state, nodes) -> dict:
+    """Pair production. A hex touched by two of the settlements counts once."""
     pips = {r: 0 for r in _RES}
+    seen = set()
     for node in nodes:
         for t in state.board.map.adjacent_tiles.get(node, []):
-            if t.resource is not None and t.number:
+            if t.resource is not None and t.number and t.id not in seen:
+                seen.add(t.id)
                 pips[str(t.resource)] += 6 - abs(7 - int(t.number))
     return pips
 
