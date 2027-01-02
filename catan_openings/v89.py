@@ -1105,9 +1105,27 @@ def _city_node_value(state, color, node: int) -> float:
     return value
 
 
+_CITY_CLOSE = 0.10  # city spots within this share of the best score count as equal
+
+
 def _best_city_action(state, color, cities):
-    """Pick which settlement to upgrade (best ``_city_node_value``), not just the lowest id."""
-    return max(cities, key=lambda a: (_city_node_value(state, color, int(a.value)), -int(a.value)))
+    """Pick which settlement to upgrade (best ``_city_node_value``), not just the lowest id.
+
+    Shared strategy: among spots that score close to the best, upgrade the one that leaves
+    our biggest resource pile smallest, then the one with more pips.
+    """
+    values = {a: _city_node_value(state, color, int(a.value)) for a in cities}
+    if not _trial_strategy.get():
+        return max(cities, key=lambda a: (values[a], -int(a.value)))
+    floor = max(values.values()) * (1 - _CITY_CLOSE)
+    supply = _supply_pips(state, color)
+
+    def spread(a):
+        extra = _node_pips(state, int(a.value))
+        pile = max(supply[r] + extra[r] for r in _RES)
+        return (-pile, sum(extra.values()), values[a], -int(a.value))
+
+    return max((a for a in cities if values[a] >= floor), key=spread)
 
 
 def _can_still_offer(state) -> bool:
@@ -2459,7 +2477,8 @@ class V89PortBuildPlayer(V89HumanTradePlayer):
 class V89TrialPlayer(V89PortBuildPlayer):
     """Shared strategy: surplus ports, useful 1:1 swaps, post-setup city/port expansion,
     and a second opening settlement scored as a pair with the first. A hex both
-    settlements touch counts once, and a missing resource includes ore.
+    settlements touch counts once, and a missing resource includes ore. When two city
+    spots score close, the city goes where it piles least onto our biggest resource.
 
     After setup, city players score their first expansion with one combined value, and a
     surplus 2:1 port one road farther can win after paying a road cost. The first opening
